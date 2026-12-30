@@ -15,6 +15,7 @@
     polling: false,
     jobTimer: null,
     activeTab: 'records',
+    expandedSanctions: new Set(),
   };
 
   // ---------------------------------------------------------------------
@@ -444,12 +445,32 @@
     ].join(' ').toLowerCase();
   }
 
+  function quickRecordTargets(it) {
+    const targets = [];
+    (it.codes || []).forEach((c) => targets.push({ kind: 'code', key: String(c) }));
+    if ((it.author_kind === '식별코드' || it.author_kind === 'IP') && it.author_key) {
+      targets.push({ kind: 'identifier', key: it.author_key });
+    }
+    return targets;
+  }
+
+  function quickSanctionDone(it) {
+    const targets = quickRecordTargets(it);
+    if (!targets.length) return false;
+    const hits = it.sanction_hits || [];
+    return targets.every((tg) => hits.some((h) => h.quick_recorded
+      && h.target_kind === tg.kind
+      && String(h.target_key || '').toUpperCase() === tg.key.toUpperCase()));
+  }
+
   function recordSanctionCell(it) {
     const hits = it.sanction_hits || [];
     const canRecord = (it.codes && it.codes.length) || it.author_kind === '식별코드' || it.author_kind === 'IP';
-    const button = canRecord
-      ? `<button type="button" class="btn ghost small quick-sanction" data-idx="${it.index}" title="이 댓글의 코드와 식별자를 제재 이력에 기록">＋ 제재 기록</button>`
-      : '';
+    const button = !canRecord
+      ? ''
+      : quickSanctionDone(it)
+        ? '<span class="badge badge-ok sanc-recorded" title="이 댓글의 코드와 식별자가 이미 제재 이력에 기록되어 있습니다">기록됨</span>'
+        : `<button type="button" class="btn ghost small quick-sanction" data-idx="${it.index}" title="이 댓글의 코드와 식별자를 제재 이력에 기록">＋ 제재 기록</button>`;
     const list = hits.length ? hits.map(sanctionHitLine).join('') : '<div class="muted sanc-none">기록 없음</div>';
     return `${list}${button}`;
   }
@@ -658,6 +679,31 @@
     }).join('');
   }
 
+  function sanctionTargetKey(t) {
+    return `${t.target_kind}|${t.target_key}`;
+  }
+
+  function renderSanctionEntries(t) {
+    const entries = t.entries || [];
+    if (!entries.length) return '<div class="muted sanc-entry-empty">기록 없음</div>';
+    const rows = entries.map((e, i) => {
+      const auto = e.round_id ? '<span class="badge badge-danger-soft">자동 감지</span>' : '';
+      return `<div class="sanc-entry" data-id="${esc(e.id)}">
+        <span class="sanc-entry-no muted mono">#${i + 1}</span>
+        <span class="sanc-entry-time mono small">${esc(fmtDT(e.created_at))}</span>
+        ${auto}
+        <input type="text" class="input sanc-entry-input" maxlength="300" value="${esc(e.note || '')}" placeholder="메모 없음" aria-label="제재 기록 메모" autocomplete="off">
+        <button type="button" class="btn ghost small sanc-note-save" data-id="${esc(e.id)}">저장</button>
+        <button type="button" class="btn ghost small danger-text sanc-entry-delete" data-id="${esc(e.id)}">삭제</button>
+        <span class="sanc-entry-id muted mono" title="기록 ID (CLI: codeledger sanction update --id ${esc(e.id)})">${esc(e.id)}</span>
+      </div>`;
+    }).join('');
+    return `<div class="sanc-entries">
+      <div class="sanc-entries-head"><span class="strong">개별 기록 ${entries.length}건</span><span class="muted">메모를 고친 뒤 [저장]을 누르세요. [삭제]는 이 기록 1건만 지웁니다.</span></div>
+      ${rows}
+    </div>`;
+  }
+
   function renderSanctions() {
     const d = state.data;
     const san = (d && d.sanctions) || { total_entries: 0, targets: [], rounds: [] };
@@ -665,12 +711,20 @@
     const rounds = san.rounds || [];
     $('cntSanctions').textContent = String(targets.length);
 
+    // Drop expanded state for targets that no longer exist.
+    const alive = new Set(targets.map(sanctionTargetKey));
+    Array.from(state.expandedSanctions).forEach((k) => {
+      if (!alive.has(k)) state.expandedSanctions.delete(k);
+    });
+
     const q = ($('sancSearch').value || '').trim().toLowerCase();
     const reappOnly = $('sancReappearOnly').checked;
     const rows = targets.filter((t) => {
       if (reappOnly && !t.reappeared) return false;
       if (!q) return true;
-      const hay = [t.target_kind, t.target, t.target_key, t.nickname, t.last_note, (t.current_refs || []).join(' ')].join(' ').toLowerCase();
+      const hay = [t.target_kind, t.target, t.target_key, t.nickname, t.last_note,
+        (t.entries || []).map((e) => e.note || '').join(' '),
+        (t.current_refs || []).join(' ')].join(' ').toLowerCase();
       return hay.includes(q);
     });
     $('sancCount').textContent = `${rows.length}개 표시 / 전체 ${targets.length}개 · 누적 제재 기록 ${Number(san.total_entries) || 0}건`;
@@ -683,21 +737,31 @@
       body.innerHTML = `<tr><td colspan="9" class="empty-cell">${esc(msg)}</td></tr>`;
     } else {
       body.innerHTML = rows.map((t) => {
+        const key = sanctionTargetKey(t);
+        const expanded = state.expandedSanctions.has(key);
+        const count = Number(t.count) || 0;
         const status = t.reappeared
           ? `<span class="badge badge-danger">재등장</span><div class="cell-sub mono">${esc((t.current_refs || []).join(', '))}</div>`
           : '<span class="muted">현재 스냅샷에 없음</span>';
         const roundsText = (t.round_ids || []).length ? `<div class="cell-sub">자동 감지 ${(t.round_ids || []).length}회</div>` : '';
-        return `<tr${t.reappeared ? ' class="row-sanction"' : ''}>
+        const row = `<tr${t.reappeared ? ' class="row-sanction"' : ''}>
           <td>${sanctionKindBadge(t.target_kind)}</td>
           <td><div class="cell-main strong mono sanc-target-main">${esc(t.target || t.target_key || '-')}</div>${roundsText}</td>
           <td>${esc(t.nickname || '-')}</td>
-          <td class="num"><span class="badge badge-danger">${Number(t.count) || 0}회</span></td>
+          <td class="num"><span class="badge badge-danger">${count}회</span></td>
           <td class="nowrap mono small">${esc(fmtShort(t.first_at))}</td>
           <td class="nowrap mono small">${esc(fmtShort(t.last_at))}</td>
           <td class="col-note">${t.last_note ? esc(t.last_note) : '<span class="muted">—</span>'}</td>
           <td>${status}</td>
-          <td><button type="button" class="btn ghost small danger-text sanc-delete" data-kind="${esc(t.target_kind)}" data-key="${esc(t.target_key)}" data-target="${esc(t.target || t.target_key)}">삭제</button></td>
+          <td><div class="row-actions">
+            <button type="button" class="btn ghost small sanc-toggle" data-key="${esc(key)}" aria-expanded="${expanded}">${expanded ? '내역 닫기' : `내역 ${count}`}</button>
+            <button type="button" class="btn ghost small danger-text sanc-delete" data-kind="${esc(t.target_kind)}" data-key="${esc(t.target_key)}" data-target="${esc(t.target || t.target_key)}">전체 삭제</button>
+          </div></td>
         </tr>`;
+        const detail = expanded
+          ? `<tr class="sanc-entries-row"><td colspan="9">${renderSanctionEntries(t)}</td></tr>`
+          : '';
+        return row + detail;
       }).join('');
     }
     renderSanctionRounds(rounds);
@@ -1089,7 +1153,7 @@
     try {
       const res = await api('/api/sanction', {
         method: 'POST',
-        json: { items, note: `댓글 #${it.no}에서 빠른 기록` },
+        json: { items, note: `댓글 #${it.no}에서 빠른 기록`, quick_comment: String(it.no) },
       });
       await loadState();
       showToast(res.message || `제재 이력에 ${res.added}건을 추가했습니다.`);
@@ -1127,6 +1191,70 @@
       btn.disabled = false;
       showToast(e.message, 'error');
     }
+  }
+
+  function sanctionEntryOf(el) {
+    return el && el.closest ? el.closest('.sanc-entry') : null;
+  }
+
+  async function onSanctionBodyClick(ev) {
+    const toggle = ev.target.closest ? ev.target.closest('.sanc-toggle') : null;
+    if (toggle) {
+      const key = toggle.dataset.key || '';
+      if (state.expandedSanctions.has(key)) state.expandedSanctions.delete(key);
+      else state.expandedSanctions.add(key);
+      renderSanctions();
+      return;
+    }
+    const saveBtn = ev.target.closest ? ev.target.closest('.sanc-note-save') : null;
+    if (saveBtn) {
+      const row = sanctionEntryOf(saveBtn);
+      const input = row ? row.querySelector('.sanc-entry-input') : null;
+      if (!input) return;
+      saveBtn.disabled = true;
+      const label = saveBtn.textContent;
+      saveBtn.textContent = '저장 중...';
+      try {
+        const res = await api('/api/sanction/update', {
+          method: 'POST',
+          json: { id: saveBtn.dataset.id, note: input.value.trim() },
+        });
+        await loadState();
+        showToast(res.message || '제재 기록 메모를 수정했습니다.');
+      } catch (e) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = label;
+        showToast(e.message, 'error');
+      }
+      return;
+    }
+    const delBtn = ev.target.closest ? ev.target.closest('.sanc-entry-delete') : null;
+    if (delBtn) {
+      const row = sanctionEntryOf(delBtn);
+      const input = row ? row.querySelector('.sanc-entry-input') : null;
+      const note = input ? input.value.trim() : '';
+      const memoLine = note ? `\n\n메모: ${note}` : '';
+      if (!window.confirm(`이 제재 기록 1건을 삭제할까요?${memoLine}\n\n삭제하면 이 대상의 제재 횟수와 재등장 표시가 줄어듭니다.`)) return;
+      delBtn.disabled = true;
+      try {
+        const res = await api('/api/sanction/delete', { method: 'POST', json: { id: delBtn.dataset.id } });
+        await loadState();
+        showToast(res.message || '제재 기록 1건을 삭제했습니다.');
+      } catch (e) {
+        delBtn.disabled = false;
+        showToast(e.message, 'error');
+      }
+    }
+  }
+
+  function onSanctionBodyKeydown(ev) {
+    if (ev.key !== 'Enter' || ev.isComposing) return;
+    const input = ev.target.closest ? ev.target.closest('.sanc-entry-input') : null;
+    if (!input) return;
+    ev.preventDefault();
+    const row = sanctionEntryOf(input);
+    const saveBtn = row ? row.querySelector('.sanc-note-save') : null;
+    if (saveBtn && !saveBtn.disabled) saveBtn.click();
   }
 
   async function onSanctionRoundDelete(ev) {
@@ -1187,6 +1315,8 @@
     $('sancSearch').addEventListener('input', renderSanctions);
     $('sancReappearOnly').addEventListener('change', renderSanctions);
     $('sancBody').addEventListener('click', onSanctionDeleteClick);
+    $('sancBody').addEventListener('click', onSanctionBodyClick);
+    $('sancBody').addEventListener('keydown', onSanctionBodyKeydown);
     $('sanctionRounds').addEventListener('click', onSanctionRoundDelete);
 
     $('btnExportFull').addEventListener('click', () => doExport(false, $('btnExportFull')));

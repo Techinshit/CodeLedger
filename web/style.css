@@ -595,6 +595,20 @@ button, input, select { font-family: inherit; }
 .round-desc a:hover { text-decoration: underline; }
 .round-stats { display: flex; flex-wrap: wrap; gap: 5px 16px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
 .round-stat b { color: var(--text-soft); font-weight: 700; }
+.row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sanc-recorded { white-space: nowrap; }
+.sanc-entries-row td { background: #f8faff; padding: 12px 20px 14px; }
+#sancTable tbody tr.sanc-entries-row:hover td { background: #f8faff; }
+.sanc-entries { display: flex; flex-direction: column; gap: 8px; }
+.sanc-entries-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+.sanc-entries-head .strong { font-weight: 700; color: var(--text-soft); }
+.sanc-entry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sanc-entry-no { width: 26px; text-align: right; font-size: 11.5px; flex: none; }
+.sanc-entry-time { color: var(--text-soft); white-space: nowrap; flex: none; }
+.sanc-entry-input { flex: 1 1 240px; min-width: 180px; height: 34px; padding: 0 10px; font-size: 12.5px; }
+.sanc-entry .btn.small { height: 34px; flex: none; }
+.sanc-entry-id { font-size: 10.5px; opacity: .75; flex: none; }
+.sanc-entry-empty { font-size: 12.5px; }
 #sanctionBanner:empty { display: none; }
 .dups-note { padding: 12px 20px; font-size: 12.5px; line-height: 1.55; color: #7d4a4f; background: #fffafa; border-bottom: 1px solid var(--border-soft); }
 .dups-note b { color: #a4232d; font-weight: 700; }

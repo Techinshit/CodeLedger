@@ -61,6 +61,26 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 	n := len(snapshot.Comments)
 	sanctionSummaries, sanctionByKey := buildSanctionSummaries(ledger, snapshot)
 
+	// Quick records created from a comment carry Source "comment:<no>". Index
+	// them by comment number so each comment's hits can report whether its
+	// codes and identifier were already recorded from that comment.
+	quickRecorded := map[string]map[string]bool{}
+	for _, s := range ledger.Sanctions {
+		if !strings.HasPrefix(s.Source, "comment:") {
+			continue
+		}
+		cno := strings.TrimPrefix(s.Source, "comment:")
+		if cno == "" {
+			continue
+		}
+		m := quickRecorded[cno]
+		if m == nil {
+			m = map[string]bool{}
+			quickRecorded[cno] = m
+		}
+		m[sanctionHitKey(s.TargetKind, s.TargetKey)] = true
+	}
+
 	byCode := map[string][]int{}
 	commentIDs := map[string]bool{}
 	for i, c := range snapshot.Comments {
@@ -88,6 +108,14 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 		it := AnalyzedComment{Comment: c, AuthorKind: kind, AuthorKey: akey, AuthorDisplay: display}
 		keys := uniqueCodeKeys(c)
 		live := !c.Deleted && len(keys) > 0
+		quickSet := quickRecorded[c.No]
+		commentHitFrom := func(s *SanctionSummary) SanctionHit {
+			h := sanctionHitFrom(s)
+			if quickSet[sanctionHitKey(h.TargetKind, h.TargetKey)] {
+				h.QuickRecorded = true
+			}
+			return h
+		}
 		if live {
 			it.MultiCode = len(keys) > 1
 			orig := make(map[string]string, len(keys))
@@ -108,7 +136,7 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 			}
 			for _, k := range keys {
 				if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetCode, k)]; ok {
-					it.SanctionHits = append(it.SanctionHits, sanctionHitFrom(s))
+					it.SanctionHits = append(it.SanctionHits, commentHitFrom(s))
 				}
 				if len(byCode[k]) > 1 {
 					it.DupCurrent = true
@@ -137,7 +165,7 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 			}
 			if kind == "식별코드" || kind == "IP" {
 				if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetIdentifier, akey)]; ok {
-					it.SanctionHits = append(it.SanctionHits, sanctionHitFrom(s))
+					it.SanctionHits = append(it.SanctionHits, commentHitFrom(s))
 				}
 			}
 			sort.SliceStable(it.HistoryMatches, func(a, b int) bool {

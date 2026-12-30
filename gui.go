@@ -60,26 +60,38 @@ type guiState struct {
 }
 
 type guiSanctionHit struct {
-	TargetKind string `json:"target_kind"`
-	TargetKey  string `json:"target_key"`
-	Target     string `json:"target"`
-	Count      int    `json:"count"`
-	LastAt     string `json:"last_at,omitempty"`
-	LastNote   string `json:"last_note,omitempty"`
+	TargetKind    string `json:"target_kind"`
+	TargetKey     string `json:"target_key"`
+	Target        string `json:"target"`
+	Count         int    `json:"count"`
+	LastAt        string `json:"last_at,omitempty"`
+	LastNote      string `json:"last_note,omitempty"`
+	QuickRecorded bool   `json:"quick_recorded,omitempty"`
+}
+
+// guiSanctionEntry is one individual sanction record of a target, shown in
+// the 제재이력 tab so its memo can be edited or the record deleted alone.
+type guiSanctionEntry struct {
+	ID        string `json:"id"`
+	RoundID   string `json:"round_id,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Note      string `json:"note,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
 }
 
 type guiSanctionTarget struct {
-	TargetKind  string   `json:"target_kind"`
-	TargetKey   string   `json:"target_key"`
-	Target      string   `json:"target"`
-	Nickname    string   `json:"nickname,omitempty"`
-	Count       int      `json:"count"`
-	FirstAt     string   `json:"first_at,omitempty"`
-	LastAt      string   `json:"last_at,omitempty"`
-	LastNote    string   `json:"last_note,omitempty"`
-	RoundIDs    []string `json:"round_ids"`
-	Reappeared  bool     `json:"reappeared"`
-	CurrentRefs []string `json:"current_refs"`
+	TargetKind  string             `json:"target_kind"`
+	TargetKey   string             `json:"target_key"`
+	Target      string             `json:"target"`
+	Nickname    string             `json:"nickname,omitempty"`
+	Count       int                `json:"count"`
+	FirstAt     string             `json:"first_at,omitempty"`
+	LastAt      string             `json:"last_at,omitempty"`
+	LastNote    string             `json:"last_note,omitempty"`
+	RoundIDs    []string           `json:"round_ids"`
+	Reappeared  bool               `json:"reappeared"`
+	CurrentRefs []string           `json:"current_refs"`
+	Entries     []guiSanctionEntry `json:"entries"`
 }
 
 type guiSanctionRound struct {
@@ -345,12 +357,13 @@ func galleryLabel(p PostInfo) string {
 
 func guiSanctionHitFrom(h SanctionHit) guiSanctionHit {
 	return guiSanctionHit{
-		TargetKind: h.TargetKind,
-		TargetKey:  h.TargetKey,
-		Target:     h.Target,
-		Count:      h.Count,
-		LastAt:     fmtTime(h.LastAt),
-		LastNote:   h.LastNote,
+		TargetKind:    h.TargetKind,
+		TargetKey:     h.TargetKey,
+		Target:        h.Target,
+		Count:         h.Count,
+		LastAt:        fmtTime(h.LastAt),
+		LastNote:      h.LastNote,
+		QuickRecorded: h.QuickRecorded,
 	}
 }
 
@@ -371,7 +384,9 @@ func buildGUISanctions(ledger *Ledger, snap *Snapshot) *guiSanctions {
 		Targets:      make([]guiSanctionTarget, 0, len(targets)),
 		Rounds:       make([]guiSanctionRound, 0, len(ledger.Rounds)),
 	}
+	targetIdx := make(map[string]int, len(targets))
 	for _, t := range targets {
+		targetIdx[sanctionHitKey(t.TargetKind, t.TargetKey)] = len(out.Targets)
 		out.Targets = append(out.Targets, guiSanctionTarget{
 			TargetKind:  t.TargetKind,
 			TargetKey:   t.TargetKey,
@@ -384,6 +399,24 @@ func buildGUISanctions(ledger *Ledger, snap *Snapshot) *guiSanctions {
 			RoundIDs:    nonNilStrings(t.RoundIDs),
 			Reappeared:  t.Reappeared,
 			CurrentRefs: nonNilStrings(t.CurrentRefs),
+			Entries:     []guiSanctionEntry{},
+		})
+	}
+	entries := append([]Sanction(nil), ledger.Sanctions...)
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].CreatedAt.Before(entries[j].CreatedAt)
+	})
+	for _, s := range entries {
+		i, ok := targetIdx[sanctionHitKey(s.TargetKind, s.TargetKey)]
+		if !ok {
+			continue
+		}
+		out.Targets[i].Entries = append(out.Targets[i].Entries, guiSanctionEntry{
+			ID:        s.ID,
+			RoundID:   s.RoundID,
+			Source:    s.Source,
+			Note:      s.Note,
+			CreatedAt: fmtTime(s.CreatedAt),
 		})
 	}
 	counts := map[string]int{}
@@ -798,6 +831,7 @@ func (s *guiServer) handler() http.Handler {
 	mux.HandleFunc("/api/history", s.handleHistory)
 	mux.HandleFunc("/api/check", s.handleCheck)
 	mux.HandleFunc("/api/sanction", s.handleSanction)
+	mux.HandleFunc("/api/sanction/update", s.handleSanctionUpdate)
 	mux.HandleFunc("/api/sanction/delete", s.handleSanctionDelete)
 	mux.HandleFunc("/api/import", s.handleImport)
 	mux.HandleFunc("/api/download", s.handleDownload)
@@ -1193,10 +1227,11 @@ type guiSanctionItem struct {
 }
 
 type guiSanctionRequest struct {
-	Kind    string            `json:"kind"` // "code" | "identifier" | "auto" (empty = auto)
-	Targets string            `json:"targets"`
-	Items   []guiSanctionItem `json:"items"`
-	Note    string            `json:"note"`
+	Kind         string            `json:"kind"` // "code" | "identifier" | "auto" (empty = auto)
+	Targets      string            `json:"targets"`
+	Items        []guiSanctionItem `json:"items"`
+	Note         string            `json:"note"`
+	QuickComment string            `json:"quick_comment,omitempty"` // comment number for the comment's quick-record button
 }
 
 func (s *guiServer) handleSanction(w http.ResponseWriter, r *http.Request) {
@@ -1227,7 +1262,7 @@ func (s *guiServer) handleSanction(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
 		return
 	}
-	resp, status, errMsg := s.applySanctionAdd(kind, req.Targets, req.Items, note, time.Now())
+	resp, status, errMsg := s.applySanctionAdd(kind, req.Targets, req.Items, note, req.QuickComment, time.Now())
 	s.mu.Unlock()
 	if errMsg != "" {
 		writeJSONError(w, status, errMsg)
@@ -1236,13 +1271,24 @@ func (s *guiServer) handleSanction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// applySanctionAdd records manual sanctions. The caller must hold s.mu.
-func (s *guiServer) applySanctionAdd(kind, targetsText string, items []guiSanctionItem, note string, now time.Time) (map[string]any, int, string) {
+// applySanctionAdd records manual sanctions. When quickComment is non-empty
+// the entries belong to that comment's quick-record button: each target is
+// recorded at most once per comment, so repeated clicks add nothing. The
+// caller must hold s.mu.
+func (s *guiServer) applySanctionAdd(kind, targetsText string, items []guiSanctionItem, note, quickComment string, now time.Time) (map[string]any, int, string) {
 	ledger, err := loadLedger(s.dirs.ledgerPath())
 	if err != nil {
 		return nil, http.StatusInternalServerError, err.Error()
 	}
 	snap, _ := loadSnapshot(s.dirs.snapshotPath())
+	quickComment = strings.TrimSpace(quickComment)
+	source := ""
+	if quickComment != "" {
+		source = quickSanctionSource(quickComment)
+		if note == "" {
+			note = quickSanctionNote(quickComment)
+		}
+	}
 	var targets []sanctionTarget
 	invalid := 0
 	const maxTargets = 200
@@ -1321,12 +1367,20 @@ func (s *guiServer) applySanctionAdd(kind, targetsText string, items []guiSancti
 		}
 		return nil, http.StatusBadRequest, "추가할 코드를 찾지 못했습니다"
 	}
-	added, skipped := addSanctionEntries(ledger, targets, "", note, now)
+	added, skipped := addSanctionEntries(ledger, targets, "", note, source, now)
 	if added == 0 {
+		msg := "추가된 제재 기록이 없습니다. (유효하지 않은 값)"
+		if skipped > 0 {
+			if source != "" {
+				msg = fmt.Sprintf("이 댓글의 제재 기록은 이미 있습니다 (건너뜀 %d건)", skipped)
+			} else {
+				msg = fmt.Sprintf("이미 기록된 대상이라 추가하지 않았습니다 (건너뜀 %d건)", skipped)
+			}
+		}
 		return map[string]any{
 			"added":   0,
 			"skipped": skipped,
-			"message": "추가된 제재 기록이 없습니다. (유효하지 않은 값)",
+			"message": msg,
 		}, http.StatusOK, ""
 	}
 	if err := saveLedger(s.dirs.ledgerPath(), ledger); err != nil {
@@ -1450,6 +1504,60 @@ func (s *guiServer) applySanctionDelete(req guiSanctionDeleteRequest, now time.T
 		"removed": removed,
 		"message": fmt.Sprintf("제재 기록 %d건을 삭제했습니다", removed),
 	}, http.StatusOK, ""
+}
+
+type guiSanctionUpdateRequest struct {
+	ID   string `json:"id"`
+	Note string `json:"note"`
+}
+
+func (s *guiServer) handleSanctionUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	var req guiSanctionUpdateRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.ID = strings.TrimSpace(req.ID)
+	if req.ID == "" {
+		writeJSONError(w, http.StatusBadRequest, "수정할 제재 기록 ID를 지정하세요")
+		return
+	}
+	if !s.lockIfIdle() {
+		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	resp, status, errMsg := s.applySanctionUpdate(req.ID, req.Note, time.Now())
+	s.mu.Unlock()
+	if errMsg != "" {
+		writeJSONError(w, status, errMsg)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// applySanctionUpdate changes the memo of one sanction entry. The caller must
+// hold s.mu.
+func (s *guiServer) applySanctionUpdate(id, note string, now time.Time) (map[string]any, int, string) {
+	ledger, err := loadLedger(s.dirs.ledgerPath())
+	if err != nil {
+		return nil, http.StatusInternalServerError, err.Error()
+	}
+	entry, ok := updateSanctionNote(ledger, id, note, now)
+	if !ok {
+		return nil, http.StatusNotFound, "일치하는 제재 기록이 없습니다"
+	}
+	if err := saveLedger(s.dirs.ledgerPath(), ledger); err != nil {
+		return nil, http.StatusInternalServerError, err.Error()
+	}
+	msg := "제재 기록 메모를 수정했습니다"
+	if entry.Note == "" {
+		msg = "제재 기록 메모를 비웠습니다"
+	}
+	return map[string]any{"id": entry.ID, "note": entry.Note, "message": msg}, http.StatusOK, ""
 }
 
 // ---- /api/import -----------------------------------------------------------

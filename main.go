@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 )
 
-const appVersion = "1.2.0"
+const appVersion = "1.3.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -778,9 +779,12 @@ func cmdImport(base string, args []string) error {
 func printSanctionUsage() {
 	fmt.Println(`사용법: codeledger sanction <하위명령> [옵션]
   list                         제재 대상과 현재 재등장 여부 보기
+  entries                      제재 기록을 1건씩 보기 (기록ID 포함)
   rounds                       자동 감지된 삭제(제재) 회차 보기
   add [--code <코드>]... [--identifier <식별자>]... [--note <메모>]
                                제재 이력에 직접 추가 (위치 인자는 코드로 처리)
+  update --id <기록ID> [--note <메모>]
+                               제재 기록 1건의 메모 수정 (빈 값이면 메모 삭제)
   remove (--code <코드>|--identifier <식별자>|--round <회차ID>|--id <기록ID>)...
                                제재 이력에서 삭제
 
@@ -788,6 +792,8 @@ func printSanctionUsage() {
   codeledger sanction list
   codeledger sanction add --code EXAMPLECODE12345678aU --note "1차 제재"
   codeledger sanction add --identifier 6b7c5f0a1b2c --note "동일인 재등장"
+  codeledger sanction entries
+  codeledger sanction update --id s1a2b3c4d5-1 --note "2차 제재"
   codeledger sanction remove --round r1a2b3c4d5`)
 }
 
@@ -800,10 +806,14 @@ func cmdSanction(base string, args []string) error {
 	switch sub {
 	case "list", "ls":
 		return cmdSanctionList(base, rest)
+	case "entries":
+		return cmdSanctionEntries(base, rest)
 	case "rounds":
 		return cmdSanctionRounds(base, rest)
 	case "add":
 		return cmdSanctionAdd(base, rest)
+	case "update", "edit":
+		return cmdSanctionUpdate(base, rest)
 	case "remove", "rm", "delete":
 		return cmdSanctionRemove(base, rest)
 	default:
@@ -863,6 +873,97 @@ func cmdSanctionList(base string, args []string) error {
 		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", kind, t.Target, t.Count, fmtSeenTime(t.FirstAt), fmtSeenTime(t.LastAt), re, dash(t.LastNote))
 	}
 	w.Flush()
+	return nil
+}
+
+func cmdSanctionEntries(base string, args []string) error {
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			printSanctionUsage()
+			return nil
+		}
+		return fmt.Errorf("알 수 없는 옵션 또는 인자입니다: %s", a)
+	}
+	dirs := newAppDirs(base)
+	ledger, err := loadLedger(dirs.ledgerPath())
+	if err != nil {
+		return err
+	}
+	if len(ledger.Sanctions) == 0 {
+		fmt.Println("기록된 제재 이력이 없습니다.")
+		return nil
+	}
+	entries := append([]Sanction(nil), ledger.Sanctions...)
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].CreatedAt.Before(entries[j].CreatedAt)
+	})
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "기록ID\t구분\t대상\t시각\t회차\t메모")
+	for _, s := range entries {
+		kind := "코드"
+		if s.TargetKind == SanctionTargetIdentifier {
+			kind = "식별자"
+		}
+		round := "-"
+		if s.RoundID != "" {
+			round = s.RoundID
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, kind, s.Target, fmtSeenTime(s.CreatedAt), round, dash(s.Note))
+	}
+	w.Flush()
+	return nil
+}
+
+func cmdSanctionUpdate(base string, args []string) error {
+	var id, note string
+	hasNote := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-h" || a == "--help":
+			printSanctionUsage()
+			return nil
+		case a == "--id" || strings.HasPrefix(a, "--id="):
+			v, ok := flagValue(a, "--id", args, &i)
+			if !ok || strings.TrimSpace(v) == "" {
+				return errors.New("--id 값이 필요합니다")
+			}
+			id = v
+		case a == "--note" || strings.HasPrefix(a, "--note="):
+			v, ok := flagValue(a, "--note", args, &i)
+			if !ok {
+				return errors.New("--note 값이 필요합니다")
+			}
+			note = v
+			hasNote = true
+		default:
+			return fmt.Errorf("알 수 없는 옵션 또는 인자입니다: %s", a)
+		}
+	}
+	if strings.TrimSpace(id) == "" {
+		return errors.New("수정할 제재 기록 ID(--id)를 입력하세요")
+	}
+	if !hasNote {
+		return errors.New("새 메모(--note)를 입력하세요 (메모를 비우려면 --note \"\")")
+	}
+	dirs := newAppDirs(base)
+	ledger, err := loadLedger(dirs.ledgerPath())
+	if err != nil {
+		return err
+	}
+	entry, ok := updateSanctionNote(ledger, id, note, time.Now())
+	if !ok {
+		fmt.Println("일치하는 제재 기록이 없습니다.")
+		return nil
+	}
+	if err := saveLedger(dirs.ledgerPath(), ledger); err != nil {
+		return err
+	}
+	if entry.Note == "" {
+		fmt.Printf("제재 기록 %s의 메모를 비웠습니다 (장부 총 제재 기록 %d건)\n", entry.ID, len(ledger.Sanctions))
+	} else {
+		fmt.Printf("제재 기록 %s의 메모를 수정했습니다 (장부 총 제재 기록 %d건)\n", entry.ID, len(ledger.Sanctions))
+	}
 	return nil
 }
 
@@ -957,7 +1058,7 @@ func cmdSanctionAdd(base string, args []string) error {
 		}
 		return errors.New("추가할 코드를 찾지 못했습니다")
 	}
-	added, skipped := addSanctionEntries(ledger, targets, "", sanitizeNote(note), time.Now())
+	added, skipped := addSanctionEntries(ledger, targets, "", sanitizeNote(note), "", time.Now())
 	if added == 0 {
 		fmt.Println("추가된 제재 기록이 없습니다. (중복 대상이거나 유효하지 않은 값)")
 		return nil

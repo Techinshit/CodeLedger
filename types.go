@@ -131,6 +131,7 @@ type Sanction struct {
 	Target     string    `json:"target"`      // display value (code or identifier)
 	Nickname   string    `json:"nickname,omitempty"`
 	Note       string    `json:"note,omitempty"`
+	Source     string    `json:"source,omitempty"` // "comment:<no>" when created by that comment's quick-record button
 	CreatedAt  time.Time `json:"created_at"`
 }
 
@@ -173,12 +174,13 @@ type SanctionSummary struct {
 
 // SanctionHit is the per-comment / per-identifier view of a sanction target.
 type SanctionHit struct {
-	TargetKind string
-	TargetKey  string
-	Target     string
-	Count      int
-	LastAt     time.Time
-	LastNote   string
+	TargetKind    string
+	TargetKey     string
+	Target        string
+	Count         int
+	LastAt        time.Time
+	LastNote      string
+	QuickRecorded bool // this comment's quick-record already covers the target (per-comment hits only)
 }
 
 // Ledger is the persistent history of every code occurrence ever collected,

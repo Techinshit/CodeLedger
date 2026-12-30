@@ -34,6 +34,18 @@ func sanitizeNote(s string) string {
 	return s
 }
 
+// quickSanctionSource is the Source marker stored on entries created by a
+// comment's quick-record button. It stays stable when the memo is edited, so
+// the same comment cannot be quick-recorded twice.
+func quickSanctionSource(commentNo string) string {
+	return "comment:" + strings.TrimSpace(commentNo)
+}
+
+// quickSanctionNote is the default memo of a quick record from one comment.
+func quickSanctionNote(commentNo string) string {
+	return "댓글 #" + strings.TrimSpace(commentNo) + "에서 빠른 기록"
+}
+
 // normalizeSanctions repairs hand-edited or older ledger files in place. It is
 // called from loadLedger so the rest of the program can rely on valid entries.
 func normalizeSanctions(l *Ledger) {
@@ -47,6 +59,7 @@ func normalizeSanctions(l *Ledger) {
 		s.Target = strings.TrimSpace(s.Target)
 		s.Nickname = strings.TrimSpace(s.Nickname)
 		s.Note = sanitizeNote(s.Note)
+		s.Source = strings.TrimSpace(s.Source)
 		if s.TargetKey == "" {
 			continue
 		}
@@ -126,16 +139,21 @@ func nextRoundID(now time.Time, l *Ledger) string {
 	}
 }
 
-// addSanctionEntries appends one sanction entry per distinct target. When
-// roundID is non-empty, targets that already have an entry in that round are
-// skipped. Manual calls pass roundID="" so repeated moderation of the same
-// target is recorded with an increasing count.
-func addSanctionEntries(l *Ledger, targets []sanctionTarget, roundID, note string, now time.Time) (added, skipped int) {
+// addSanctionEntries appends one sanction entry per distinct target. Targets
+// that already have an entry in roundID (when non-empty) or with the same
+// source marker (when non-empty, e.g. a comment's quick-record button) are
+// skipped. Manual calls pass roundID="" and source="" so repeated moderation
+// of the same target is recorded with an increasing count.
+func addSanctionEntries(l *Ledger, targets []sanctionTarget, roundID, note, source string, now time.Time) (added, skipped int) {
+	source = strings.TrimSpace(source)
 	existing := map[string]bool{}
 	ids := map[string]bool{}
 	for _, s := range l.Sanctions {
 		ids[s.ID] = true
 		if roundID != "" && s.RoundID == roundID {
+			existing[sanctionHitKey(s.TargetKind, s.TargetKey)] = true
+		}
+		if source != "" && s.Source == source {
 			existing[sanctionHitKey(s.TargetKind, s.TargetKey)] = true
 		}
 	}
@@ -187,6 +205,7 @@ func addSanctionEntries(l *Ledger, targets []sanctionTarget, roundID, note strin
 			Target:     t.Value,
 			Nickname:   strings.TrimSpace(t.Nickname),
 			Note:       note,
+			Source:     source,
 			CreatedAt:  now,
 		})
 		added++
@@ -195,6 +214,26 @@ func addSanctionEntries(l *Ledger, targets []sanctionTarget, roundID, note strin
 		l.UpdatedAt = now
 	}
 	return added, skipped
+}
+
+// updateSanctionNote changes the memo of one sanction entry. It returns the
+// updated entry and false when no entry has the given id.
+func updateSanctionNote(l *Ledger, id, note string, now time.Time) (*Sanction, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, false
+	}
+	note = sanitizeNote(note)
+	for i := range l.Sanctions {
+		if l.Sanctions[i].ID != id {
+			continue
+		}
+		l.Sanctions[i].Note = note
+		l.UpdatedAt = now
+		out := l.Sanctions[i]
+		return &out, true
+	}
+	return nil, false
 }
 
 // deleteSanctions removes sanction entries selected by entry id, round id, or
@@ -508,9 +547,7 @@ func buildSanctionSummaries(l *Ledger, snap *Snapshot) ([]SanctionSummary, map[s
 			}
 			if sum.LastAt.IsZero() || !s.CreatedAt.Before(sum.LastAt) {
 				sum.LastAt = s.CreatedAt
-				if s.Note != "" {
-					sum.LastNote = s.Note
-				}
+				sum.LastNote = s.Note
 			}
 			if s.RoundID != "" {
 				sum.RoundIDs = appendUnique(sum.RoundIDs, s.RoundID)
@@ -724,7 +761,7 @@ func applyWipeSanctions(l *Ledger, info *WipeInfo, now time.Time) *WipeResult {
 		return nil
 	}
 	rid := nextRoundID(now, l)
-	added, _ := addSanctionEntries(l, info.Targets, rid, "", now)
+	added, _ := addSanctionEntries(l, info.Targets, rid, "", "", now)
 	if added == 0 {
 		return nil
 	}

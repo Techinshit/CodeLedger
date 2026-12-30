@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,7 +161,7 @@ func TestWipeSanctionsReappearAndAnalysis(t *testing.T) {
 	}
 
 	// Manual second sanction on the same code increments the count.
-	added, skipped := addSanctionEntries(ledger, []sanctionTarget{{Kind: SanctionTargetCode, Key: codeKey(testCode(1)), Value: testCode(1)}}, "", "2차 제재", now.Add(time.Hour))
+	added, skipped := addSanctionEntries(ledger, []sanctionTarget{{Kind: SanctionTargetCode, Key: codeKey(testCode(1)), Value: testCode(1)}}, "", "2차 제재", "", now.Add(time.Hour))
 	if added != 1 || skipped != 0 {
 		t.Fatalf("manual add = %d/%d", added, skipped)
 	}
@@ -266,16 +267,16 @@ func TestSanctionAddDeleteAndNormalization(t *testing.T) {
 		{Kind: SanctionTargetCode, Key: codeKey(testCode(1)), Value: testCode(1)},
 		{Kind: SanctionTargetIdentifier, Key: "id:user1", Value: "user1", Nickname: "n"},
 	}
-	if a, _ := addSanctionEntries(l, targets, "", "1차", now); a != 2 {
+	if a, _ := addSanctionEntries(l, targets, "", "1차", "", now); a != 2 {
 		t.Fatalf("first add = %d, want 2", a)
 	}
-	if a, _ := addSanctionEntries(l, targets, "", "2차", now.Add(time.Minute)); a != 2 {
+	if a, _ := addSanctionEntries(l, targets, "", "2차", "", now.Add(time.Minute)); a != 2 {
 		t.Fatalf("second add = %d, want 2", a)
 	}
-	if a, _ := addSanctionEntries(l, targets[:1], "r1", "", now); a != 1 {
+	if a, _ := addSanctionEntries(l, targets[:1], "r1", "", "", now); a != 1 {
 		t.Fatalf("round add = %d, want 1", a)
 	}
-	if a, _ := addSanctionEntries(l, targets[:1], "r1", "", now); a != 0 {
+	if a, _ := addSanctionEntries(l, targets[:1], "r1", "", "", now); a != 0 {
 		t.Fatalf("duplicate in same round should be skipped, got %d", a)
 	}
 	l.Rounds = append(l.Rounds, SanctionRound{ID: "r1", Kind: SanctionRoundWipe, DetectedAt: now})
@@ -380,7 +381,7 @@ func TestSanctionWorkbookSheets(t *testing.T) {
 	addSanctionEntries(ledger, []sanctionTarget{
 		{Kind: SanctionTargetCode, Key: codeKey(testCode(1)), Value: testCode(1)},
 		{Kind: SanctionTargetIdentifier, Key: "id:user2", Value: "maskuser2", Nickname: "nick2"},
-	}, "", "메모", now)
+	}, "", "메모", "", now)
 	an := analyze(snap, ledger, now)
 
 	dir := t.TempDir()
@@ -432,5 +433,219 @@ func TestSanctionWorkbookSheets(t *testing.T) {
 			t.Fatalf("%s 제재이력 rows = %d, want 3 (header + 2 targets)", tc.path, len(rows))
 		}
 		f.Close()
+	}
+}
+
+func TestSanctionNoteUpdateAndQuickDedupe(t *testing.T) {
+	now := time.Date(2026, 12, 30, 15, 0, 0, 0, time.UTC)
+	l := &Ledger{}
+	targets := []sanctionTarget{
+		{Kind: SanctionTargetCode, Key: codeKey(testCode(1)), Value: testCode(1)},
+		{Kind: SanctionTargetIdentifier, Key: "id:user1", Value: "user1", Nickname: "nick1"},
+	}
+	source := quickSanctionSource("77")
+	if a, s := addSanctionEntries(l, targets, "", quickSanctionNote("77"), source, now); a != 2 || s != 0 {
+		t.Fatalf("quick add = %d/%d, want 2/0", a, s)
+	}
+	if len(l.Sanctions) != 2 || l.Sanctions[0].Source != "comment:77" || l.Sanctions[0].Note != "댓글 #77에서 빠른 기록" {
+		t.Fatalf("unexpected quick entries: %+v", l.Sanctions)
+	}
+	// Repeating the same comment's quick record skips every target.
+	if a, s := addSanctionEntries(l, targets, "", quickSanctionNote("77"), source, now.Add(time.Minute)); a != 0 || s != 2 {
+		t.Fatalf("repeat quick add = %d/%d, want 0/2", a, s)
+	}
+	// A different comment (or a manual add without source) still adds.
+	if a, _ := addSanctionEntries(l, targets, "", quickSanctionNote("78"), quickSanctionSource("78"), now.Add(2*time.Minute)); a != 2 {
+		t.Fatalf("other comment quick add = %d, want 2", a)
+	}
+	if a, _ := addSanctionEntries(l, targets, "", "수동", "", now.Add(3*time.Minute)); a != 2 {
+		t.Fatalf("manual add = %d, want 2", a)
+	}
+	if len(l.Sanctions) != 6 {
+		t.Fatalf("sanctions = %d, want 6", len(l.Sanctions))
+	}
+
+	// Updating one entry's note changes only that entry.
+	id := l.Sanctions[0].ID
+	entry, ok := updateSanctionNote(l, id, "  메모 수정  ", now.Add(4*time.Minute))
+	if !ok || entry == nil || entry.Note != "메모 수정" {
+		t.Fatalf("updateSanctionNote = %+v, %v", entry, ok)
+	}
+	if l.Sanctions[0].Note != "메모 수정" || l.Sanctions[0].ID != id || l.Sanctions[0].Source != source {
+		t.Fatalf("entry after update = %+v", l.Sanctions[0])
+	}
+	if l.Sanctions[1].Note != quickSanctionNote("77") {
+		t.Fatalf("other entry changed: %+v", l.Sanctions[1])
+	}
+	// The target's latest memo follows the latest entry's note, even when cleared.
+	var lastCodeID string
+	for _, s := range l.Sanctions {
+		if s.TargetKind == SanctionTargetCode {
+			lastCodeID = s.ID
+		}
+	}
+	if _, ok := updateSanctionNote(l, lastCodeID, "최신 수정", now); !ok {
+		t.Fatal("updating latest code note failed")
+	}
+	sums, _ := buildSanctionSummaries(l, nil)
+	for _, s := range sums {
+		if s.TargetKind == SanctionTargetCode && s.TargetKey == codeKey(testCode(1)) {
+			if s.Count != 3 || s.LastNote != "최신 수정" {
+				t.Fatalf("summary after note edit = count %d note %q", s.Count, s.LastNote)
+			}
+		}
+	}
+	if _, ok := updateSanctionNote(l, lastCodeID, "", now); !ok {
+		t.Fatal("clearing latest code note failed")
+	}
+	sums, _ = buildSanctionSummaries(l, nil)
+	for _, s := range sums {
+		if s.TargetKind == SanctionTargetCode && s.TargetKey == codeKey(testCode(1)) && s.LastNote != "" {
+			t.Fatalf("summary after clearing note = %q, want empty", s.LastNote)
+		}
+	}
+	// The memo can be cleared and is length-limited; the source marker stays.
+	entry, ok = updateSanctionNote(l, id, strings.Repeat("가", 400), now)
+	if !ok || len([]rune(entry.Note)) != 300 || l.Sanctions[0].Source != source {
+		t.Fatalf("long note update = %d runes, source %q", len([]rune(entry.Note)), l.Sanctions[0].Source)
+	}
+	if _, ok := updateSanctionNote(l, "missing", "x", now); ok {
+		t.Fatal("updating unknown id must fail")
+	}
+	if _, ok := updateSanctionNote(l, "  ", "x", now); ok {
+		t.Fatal("empty id must fail")
+	}
+
+	// Round-tripping through disk keeps the source marker trimmed.
+	path := filepath.Join(t.TempDir(), "data", "ledger.json")
+	l.Sanctions[0].Source = "  " + source + "  "
+	if err := saveLedger(path, l); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadLedger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Sanctions[0].Source != source {
+		t.Fatalf("source after reload = %q, want %q", loaded.Sanctions[0].Source, source)
+	}
+}
+
+func TestGUISanctionEntriesUpdateAndQuickRecorded(t *testing.T) {
+	base := t.TempDir()
+	srv := newGUIServer(base)
+	now := time.Date(2026, 12, 30, 16, 0, 0, 0, time.UTC)
+
+	snap := &Snapshot{Post: testPost("eft", "1"), Comments: []Comment{
+		codeComment("77", testCode(1), "user1", "nick1"),
+	}}
+	if err := saveSnapshot(srv.dirs.snapshotPath(), snap); err != nil {
+		t.Fatal(err)
+	}
+	ledger := &Ledger{}
+	updateLedgerFromSnapshot(ledger, snap, now)
+	if err := saveLedger(srv.dirs.ledgerPath(), ledger); err != nil {
+		t.Fatal(err)
+	}
+
+	codeItem := guiSanctionItem{TargetKind: SanctionTargetCode, TargetKey: testCode(1), Target: testCode(1)}
+	idItem := guiSanctionItem{TargetKind: SanctionTargetIdentifier, TargetKey: "id:user1", Target: "user1", Nickname: "nick1"}
+	resp, status, errMsg := srv.applySanctionAdd("auto", "", []guiSanctionItem{codeItem, idItem}, "댓글 #77에서 빠른 기록", "77", now)
+	if errMsg != "" || status != http.StatusOK || resp["added"] != 2 || resp["skipped"] != 0 {
+		t.Fatalf("first quick add: resp=%v status=%d err=%q", resp, status, errMsg)
+	}
+	resp, status, errMsg = srv.applySanctionAdd("auto", "", []guiSanctionItem{codeItem, idItem}, "댓글 #77에서 빠른 기록", "77", now.Add(time.Minute))
+	if errMsg != "" || status != http.StatusOK || resp["added"] != 0 || resp["skipped"] != 2 {
+		t.Fatalf("repeat quick add: resp=%v status=%d err=%q", resp, status, errMsg)
+	}
+	if msg, _ := resp["message"].(string); !strings.Contains(msg, "이미") {
+		t.Fatalf("repeat quick message = %q", msg)
+	}
+	ledger2, err := loadLedger(srv.dirs.ledgerPath())
+	if err != nil || len(ledger2.Sanctions) != 2 {
+		t.Fatalf("after repeat quick add: %v, %d sanctions", err, len(ledger2.Sanctions))
+	}
+
+	// Analysis flags the quick-recorded hits for this comment only.
+	an := analyze(snap, ledger2, now)
+	if len(an.Items) != 1 || len(an.Items[0].SanctionHits) != 2 {
+		t.Fatalf("analysis hits = %+v", an.Items)
+	}
+	for _, h := range an.Items[0].SanctionHits {
+		if !h.QuickRecorded {
+			t.Fatalf("hit %s/%s not marked quick_recorded", h.TargetKind, h.TargetKey)
+		}
+	}
+
+	// buildGUISanctions exposes individual entries with their ids and notes.
+	gs := buildGUISanctions(ledger2, snap)
+	if len(gs.Targets) != 2 {
+		t.Fatalf("gui targets = %d, want 2", len(gs.Targets))
+	}
+	for _, tg := range gs.Targets {
+		if len(tg.Entries) != 1 || tg.Entries[0].ID == "" || tg.Entries[0].Note != "댓글 #77에서 빠른 기록" ||
+			tg.Entries[0].Source != "comment:77" || tg.Entries[0].CreatedAt == "" {
+			t.Fatalf("target %s entries = %+v", tg.Target, tg.Entries)
+		}
+	}
+
+	// Editing one entry's note keeps the quick-record marker, so the same
+	// comment still cannot be quick-recorded twice.
+	id := ledger2.Sanctions[0].ID
+	resp, status, errMsg = srv.applySanctionUpdate(id, "1차 제재", now.Add(2*time.Minute))
+	if errMsg != "" || status != http.StatusOK || resp["note"] != "1차 제재" || resp["id"] != id {
+		t.Fatalf("update note: resp=%v status=%d err=%q", resp, status, errMsg)
+	}
+	if _, status, errMsg = srv.applySanctionUpdate("nope", "x", now); status != http.StatusNotFound || errMsg == "" {
+		t.Fatalf("update missing: status=%d err=%q", status, errMsg)
+	}
+	ledger2, err = loadLedger(srv.dirs.ledgerPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger2.Sanctions[0].Note != "1차 제재" || ledger2.Sanctions[0].Source != "comment:77" {
+		t.Fatalf("after update: %+v", ledger2.Sanctions[0])
+	}
+	if ledger2.Sanctions[1].Note != "댓글 #77에서 빠른 기록" {
+		t.Fatalf("other entry note changed: %+v", ledger2.Sanctions[1])
+	}
+	if resp, _, _ := srv.applySanctionAdd("auto", "", []guiSanctionItem{codeItem, idItem}, "댓글 #77에서 빠른 기록", "77", now); resp["added"] != 0 {
+		t.Fatalf("quick add after note edit = %v, want added 0", resp)
+	}
+
+	// Deleting one entry individually leaves the other; a quick record from
+	// the same comment then adds only the missing target.
+	ledger2, err = loadLedger(srv.dirs.ledgerPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idEntryID string
+	for _, s := range ledger2.Sanctions {
+		if s.TargetKind == SanctionTargetIdentifier {
+			idEntryID = s.ID
+		}
+	}
+	if resp, status, errMsg := srv.applySanctionDelete(guiSanctionDeleteRequest{ID: idEntryID}, now); errMsg != "" || status != http.StatusOK || resp["removed"] != 1 {
+		t.Fatalf("delete one entry: resp=%v status=%d err=%q", resp, status, errMsg)
+	}
+	ledger3, err := loadLedger(srv.dirs.ledgerPath())
+	if err != nil || len(ledger3.Sanctions) != 1 {
+		t.Fatalf("sanctions after single delete = %d (%v), want 1", len(ledger3.Sanctions), err)
+	}
+	an = analyze(snap, ledger3, now)
+	quickFlags := map[string]bool{}
+	for _, h := range an.Items[0].SanctionHits {
+		quickFlags[h.TargetKind] = h.QuickRecorded
+	}
+	if !quickFlags[SanctionTargetCode] || quickFlags[SanctionTargetIdentifier] {
+		t.Fatalf("quick flags after single delete = %v", quickFlags)
+	}
+	resp, status, errMsg = srv.applySanctionAdd("auto", "", []guiSanctionItem{codeItem, idItem}, "댓글 #77에서 빠른 기록", "77", now)
+	if errMsg != "" || status != http.StatusOK || resp["added"] != 1 || resp["skipped"] != 1 {
+		t.Fatalf("partial quick add: resp=%v status=%d err=%q", resp, status, errMsg)
+	}
+	ledger3, err = loadLedger(srv.dirs.ledgerPath())
+	if err != nil || len(ledger3.Sanctions) != 2 {
+		t.Fatalf("sanctions after partial quick add = %d (%v), want 2", len(ledger3.Sanctions), err)
 	}
 }
