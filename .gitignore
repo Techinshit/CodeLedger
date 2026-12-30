@@ -1,0 +1,23 @@
+# 수집 데이터 (댓글·닉네임·식별코드·IP 등 개인정보 포함) — 절대 커밋하지 않음
+/data/
+/exports/
+
+# 빌드 결과물 (소스에서 `go build -o codeledger .`로 재생성)
+/codeledger
+/codeledger.exe
+*.exe
+
+# 엑셀 내보내기 / 로그 / 임시 파일
+*.xlsx
+*.log
+*.tmp
+*.bak
+
+# OS / 편집기
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*~
