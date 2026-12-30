@@ -45,12 +45,52 @@ func uniqueCodes(c Comment) []string {
 	return codes
 }
 
+// historyGapExemption is how soon after a prior comment was last seen alive a
+// new comment with the same code may appear in the same post before it is
+// treated as the author re-uploading rather than a past-history duplicate.
+const historyGapExemption = 2 * time.Hour
+
+// historyMatchIgnored reports whether a ledger record outside the current
+// snapshot should not count as a past-history duplicate for the current
+// comment. Two cases are treated as the same author re-uploading their code:
+//   - the record belongs to the same fixed user id ("id:") author, regardless
+//     of elapsed time (partial IPs are shared by many people, so IP authors are
+//     never matched by author);
+//   - the record is from the same gallery/post and the new comment was written
+//     between 0 and 2 hours after the record was last seen alive. LastSeenAt is
+//     only a lower bound on when the old comment was deleted, so the actual
+//     delete-to-reupload gap is guaranteed to be within 2 hours.
+func historyMatchIgnored(post PostInfo, authorKey string, commentDate time.Time, commentDateOK bool, r Record) bool {
+	if strings.HasPrefix(r.AuthorKey, "id:") && r.AuthorKey == authorKey {
+		return true
+	}
+	if !commentDateOK || r.GalleryID != post.GalleryID || r.PostNo != post.PostNo {
+		return false
+	}
+	if r.LastSeenAt.IsZero() {
+		return false
+	}
+	gap := commentDate.Sub(r.LastSeenAt)
+	return gap >= 0 && gap <= historyGapExemption
+}
+
+func parseCommentDateValue(s string) (time.Time, bool) {
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", strings.TrimSpace(s), time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
 // analyze compares the current snapshot with the persistent ledger.
 //
 // Duplicate semantics:
 //   - 현재 중복: the same code appears 2+ times inside the current snapshot.
 //   - 과거 이력 중복: the same code exists in the ledger outside the current
 //     snapshot (a comment that has since been deleted/changed, or another post).
+//     A record from the same fixed user id author, or from the same post when
+//     the new comment was written within 2 hours after the record was last seen
+//     alive, is treated as the author re-uploading and ignored.
 //   - 복수 코드: one comment contains 2+ distinct codes.
 //
 // A ledger record that belongs to a comment still present in the snapshot is
@@ -101,6 +141,10 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 		}
 		pastByCode[r.CodeKey] = append(pastByCode[r.CodeKey], r)
 	}
+	// Past records that survived the re-upload exemptions, kept per code so
+	// the duplicate-code summary matches the per-comment 판정.
+	keptPastByCode := map[string][]Record{}
+	keptPastSeen := map[string]bool{}
 
 	items := make([]AnalyzedComment, n)
 	for i, c := range snapshot.Comments {
@@ -125,6 +169,7 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 					orig[k] = code
 				}
 			}
+			commentDate, commentDateOK := parseCommentDateValue(c.Date)
 			matchSet := map[string]bool{}
 			histSeen := map[string]bool{}
 			dupSeen := map[string]bool{}
@@ -157,10 +202,18 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 					if histSeen[rk] {
 						continue
 					}
+					if historyMatchIgnored(snapshot.Post, it.AuthorKey, commentDate, commentDateOK, r) {
+						continue
+					}
 					histSeen[rk] = true
 					it.HistoryMatches = append(it.HistoryMatches, recordToHistoryMatch(r))
 					it.DupHistory = true
 					addDup(k)
+					kk := k + "\x1f" + rk
+					if !keptPastSeen[kk] {
+						keptPastSeen[kk] = true
+						keptPastByCode[k] = append(keptPastByCode[k], r)
+					}
 				}
 			}
 			if kind == "식별코드" || kind == "IP" {
@@ -393,7 +446,7 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 			dupKeys[k] = true
 		}
 	}
-	for k, v := range pastByCode {
+	for k, v := range keptPastByCode {
 		if len(v) > 0 && len(byCode[k]) > 0 {
 			dupKeys[k] = true
 		}
@@ -401,7 +454,7 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 	var dups []DuplicateCode
 	for k := range dupKeys {
 		cur := byCode[k]
-		past := pastByCode[k]
+		past := keptPastByCode[k]
 		dc := DuplicateCode{PastCount: len(past), TotalCount: len(cur) + len(past)}
 		for _, i := range cur {
 			dc.CurrentNos = append(dc.CurrentNos, snapshot.Comments[i].No)

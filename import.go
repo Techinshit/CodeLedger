@@ -80,7 +80,6 @@ func importWorkbook(path string, ledger *Ledger, now time.Time) (added, skipped,
 		postTitle := get(row, "게시글 제목")
 		kind := get(row, "식별자 구분")
 		identifier := get(row, "식별자")
-		display := get(row, "표시 식별코드")
 		nickname := get(row, "작성자 닉네임")
 		ip := get(row, "IP")
 		date := get(row, "작성일시")
@@ -110,9 +109,9 @@ func importWorkbook(path string, ledger *Ledger, now time.Time) (added, skipped,
 				kind = "-"
 			}
 		}
-		if display == "" {
-			display = IdentifierValue(authorKey)
-		}
+		// Older exports stored a masked display (e.g. "abc12**"). Identifiers
+		// are displayed in full now, so derive the display from the key.
+		display := IdentifierValue(authorKey)
 
 		for _, rawCode := range strings.FieldsFunc(codesCell, func(r rune) bool {
 			return r == ',' || r == '\n' || r == '\r'

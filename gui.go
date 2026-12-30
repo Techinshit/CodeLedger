@@ -1334,8 +1334,8 @@ func (s *guiServer) applySanctionAdd(kind, targetsText string, items []guiSancti
 		case SanctionTargetIdentifier:
 			key := strings.TrimSpace(it.TargetKey)
 			// Normalize bare keys: "id:..." / "ip:..." are kept; anything else
-			// is resolved like free-form identifier input so masked displays
-			// map back to the real author key.
+			// is resolved like free-form identifier input so legacy masked
+			// displays map back to the real author key.
 			if key == "" || (!strings.HasPrefix(key, "id:") && !strings.HasPrefix(key, "ip:")) {
 				tok := key
 				if tok == "" {

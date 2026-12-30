@@ -159,9 +159,10 @@ func loadLedger(path string) (*Ledger, error) {
 				r.AuthorKind = "-"
 			}
 		}
-		if r.AuthorDisplay == "" {
-			r.AuthorDisplay = IdentifierValue(r.AuthorKey)
-		}
+		// Identifiers are shown in full (user ID / partial IP). Older ledgers
+		// stored a masked display such as "abc12**", so always derive the
+		// display value from the author key.
+		r.AuthorDisplay = IdentifierValue(r.AuthorKey)
 		if r.FirstSeenAt.IsZero() {
 			r.FirstSeenAt = r.LastSeenAt
 		}

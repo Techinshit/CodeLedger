@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.3.0"
+const appVersion = "1.4.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -145,10 +145,13 @@ func printUsage() {
   import <엑셀파일> [...]        이전에 내보낸 '전체기록' 엑셀을 장부(history)에 반영
   sanction <하위명령> [옵션]     제재 이력(제재한 코드·식별자) 관리
       list                      제재 대상과 현재 재등장 여부 보기
+      entries                   제재 기록을 1건씩 보기 (기록ID 포함)
       rounds                    자동 감지된 댓글 전체 삭제(제재) 회차 보기
       add [--code <코드>]... [--identifier <식별자>]... [--note <메모>]
                                 제재 이력에 직접 추가 (기본: 위치 인자는 코드)
-      remove (--code <코드>|--identifier <식별자>|--round <회차ID>)...
+      update --id <기록ID> [--note <메모>]
+                                제재 기록 1건의 메모 수정 (빈 값이면 메모 삭제)
+      remove (--code <코드>|--identifier <식별자>|--round <회차ID>|--id <기록ID>)...
                                 제재 이력에서 삭제
   version                       버전 출력
   help                          이 도움말

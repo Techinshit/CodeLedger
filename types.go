@@ -37,15 +37,11 @@ type Comment struct {
 }
 
 // Identity returns the author classification, a stable grouping key and the
-// value shown to users (masked identifier code for fixed-nick accounts, IP for
-// anonymous comments).
+// value shown to users (the full user ID for fixed-nick accounts, the partial
+// IP provided by DCInside for anonymous comments).
 func (c Comment) Identity() (kind, key, display string) {
 	if c.UserID != "" {
-		d := c.MaskedID
-		if d == "" {
-			d = c.UserID
-		}
-		return "식별코드", "id:" + c.UserID, d
+		return "식별코드", "id:" + c.UserID, c.UserID
 	}
 	if c.IP != "" {
 		return "IP", "ip:" + c.IP, c.IP

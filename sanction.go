@@ -73,9 +73,8 @@ func normalizeSanctions(l *Ledger) {
 				s.Target = s.TargetKey
 			}
 		case SanctionTargetIdentifier:
-			if s.Target == "" {
-				s.Target = IdentifierValue(s.TargetKey)
-			}
+			// Show the full user ID / partial IP, upgrading older masked values.
+			s.Target = IdentifierValue(s.TargetKey)
 		default:
 			continue
 		}
@@ -317,16 +316,16 @@ func looksLikeIPMask(s string) bool {
 }
 
 // resolveIdentifierTarget maps a user-supplied identifier token (full author
-// key, identifier value, or masked display shown in the tables) to an author
-// key. Unknown tokens fall back to "id:<token>" (or "ip:<token>" for IPv4-like
-// values) so identifiers that have no records yet can still be recorded.
+// key, identifier value, or a legacy masked display) to an author key. Unknown
+// tokens fall back to "id:<token>" (or "ip:<token>" for IPv4-like values) so
+// identifiers that have no records yet can still be recorded.
 func resolveIdentifierTarget(l *Ledger, snap *Snapshot, token string) (sanctionTarget, bool) {
 	tok := strings.TrimSpace(token)
 	if tok == "" {
 		return sanctionTarget{}, false
 	}
 	known := map[string]string{}   // author key -> identifier value
-	display := map[string]string{} // author key -> masked display
+	display := map[string]string{} // author key -> display value (legacy masked form for snapshots)
 	nick := map[string]string{}
 	addAuthor := func(kind, akey, disp, nickname string) {
 		if kind != "식별코드" && kind != "IP" {
@@ -342,15 +341,20 @@ func resolveIdentifierTarget(l *Ledger, snap *Snapshot, token string) (sanctionT
 			nick[akey] = nickname
 		}
 	}
+	if l != nil {
+		for _, r := range l.Records {
+			addAuthor(r.AuthorKind, r.AuthorKey, r.AuthorDisplay, r.Nickname)
+		}
+	}
 	if snap != nil {
 		for _, c := range snap.Comments {
 			kind, akey, d := c.Identity()
 			addAuthor(kind, akey, d, c.Nickname)
-		}
-	}
-	if l != nil {
-		for _, r := range l.Records {
-			addAuthor(r.AuthorKind, r.AuthorKey, r.AuthorDisplay, r.Nickname)
+			// Keep accepting the masked form from older snapshots, even though
+			// tables now display the full identifier.
+			if c.MaskedID != "" && (kind == "식별코드" || kind == "IP") {
+				display[akey] = c.MaskedID
+			}
 		}
 	}
 	mk := func(key string) sanctionTarget {
@@ -373,7 +377,7 @@ func resolveIdentifierTarget(l *Ledger, snap *Snapshot, token string) (sanctionT
 			return mk(key), true
 		}
 	}
-	// Masked identifier / masked IP as shown in the author column.
+	// Legacy masked display from older snapshots/ledgers.
 	var matches []string
 	for key, d := range display {
 		if d != "" && strings.EqualFold(d, tok) {
