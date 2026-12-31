@@ -130,7 +130,7 @@ codeledger [--dir <폴더>] <명령> [옵션]
 ```
 
 - 실행하면 `127.0.0.1:8765`에 로컬 서버가 뜨고 기본 브라우저가 자동으로 열립니다. **127.0.0.1(내 컴퓨터)에만** 열리므로 외부 네트워크에 노출되지 않습니다.
-- macOS에서는 `CodeLedger.command`를 더블클릭해도 됩니다. (`codeledger` 실행 파일과 같은 폴더에 있어야 합니다)
+- macOS에서는 `CodeLedger.command`를 더블클릭해도 됩니다. (`codeledger` 실행 파일과 같은 폴더에 있어야 합니다) 브라우저로 내려받은 압축 파일은 macOS 격리(quarantine) 표시가 붙어 실행 파일이 `Killed: 9`로 차단될 수 있는데, `CodeLedger.command`가 실행 전에 해당 폴더의 격리 표시를 자동으로 해제합니다. 만약 그래도 차단되면 터미널에서 `xattr -dr com.apple.quarantine <압축을 푼 폴더>`를 한 번 실행하세요.
 - Windows에서는 `CodeLedger.bat`를 더블클릭해도 됩니다. (`codeledger.exe` 실행 파일과 같은 폴더에 있어야 합니다)
 - 이미 GUI가 실행 중이면 새로 띄우지 않고 기존 화면을 다시 엽니다. 기본 포트가 다른 프로그램이 쓰고 있으면 다음 빈 포트를 자동으로 찾습니다.
 - 화면(HTML/CSS/JS)은 실행 파일에 내장되어 있어 인터넷이나 별도 설치가 필요 없습니다.
@@ -397,11 +397,11 @@ go build -o codeledger .
 GOOS=windows GOARCH=amd64 go build -o codeledger.exe .
 
 # 버전/커밋/빌드 시각을 심어서 빌드 (릴리스와 동일)
-go build -trimpath -ldflags "-s -w -X main.appVersion=1.6.0 -X main.appCommit=$(git rev-parse --short HEAD) -X main.appBuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o codeledger .
+go build -trimpath -ldflags "-s -w -X main.appVersion=1.6.1 -X main.appCommit=$(git rev-parse --short HEAD) -X main.appBuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o codeledger .
 ./codeledger version
 ```
 
-- `codeledger version`은 기본값 `codeledger 1.6.0`을 출력하고, `-ldflags`로 `appVersion`/`appCommit`/`appBuildDate`를 넣으면 `codeledger <버전> (commit <해시>, built <UTC 시각>)`처럼 출력합니다.
+- `codeledger version`은 기본값 `codeledger 1.6.1`을 출력하고, `-ldflags`로 `appVersion`/`appCommit`/`appBuildDate`를 넣으면 `codeledger <버전> (commit <해시>, built <UTC 시각>)`처럼 출력합니다.
 - **자동 빌드·릴리스**: GitHub Actions(`.github/workflows/ci.yml`)가 macOS/Windows/Linux에서 `go vet ./...`, `go test -race ./...`, 빌드를 실행합니다. `v*` 태그를 푸시하면 `.github/workflows/release.yml`이 macOS(arm64/amd64), Windows(amd64), Linux(amd64) 바이너리를 `-ldflags` 메타데이터와 함께 빌드하고, 실행 파일·런처·`LICENSE.txt`·`THIRD_PARTY_NOTICES.md`·`README.md`를 묶은 압축 파일과 `SHA256SUMS.txt`를 첨부한 GitHub Release를 만듭니다. Windows 빌드는 릴리스 전에 `codeledger.exe version`/`help` 스모크 테스트를 거칩니다.
 - Windows에서는 `codeledger.exe`와 `CodeLedger.bat`을 같은 폴더에 두고 `CodeLedger.bat`을 더블클릭하면 GUI가 열립니다.
 
@@ -478,6 +478,7 @@ CodeLedger/
 - `data/`(장부·스냅샷·`data/backups/` 백업)와 `exports/`에는 개인정보가 들어 있으므로 Git 저장소에 커밋하거나 타인과 공유하지 마세요. `.gitignore`가 이 폴더들을 제외하지만, 직접 복사·압축해 전달할 때도 주의하세요. 백업 파일은 소유자 전용 권한으로 생성됩니다.
 - 수집은 상대 서버에 부담을 주지 않도록 페이지 사이 대기·재시도 백오프를 두고, 여러 URL은 순서대로 처리합니다. 과도한 반복 수집이나 우회 시도는 하지 마세요.
 - 릴리스 압축 파일은 GitHub Actions가 빌드하며, 각 릴리스에 `SHA256SUMS.txt`가 첨부됩니다. 다운로드 후 체크섬(예: `shasum -a 256 -c SHA256SUMS.txt` 또는 Windows `certutil -hashfile <파일> SHA256`)과 `codeledger version`의 커밋/빌드 시각으로 무결성과 출처를 확인할 수 있습니다. 직접 빌드한 실행 파일의 버전은 `dev`로 표시됩니다.
+- macOS에서도 서명·공증되지 않은 빌드라 Gatekeeper가 경고하거나 실행을 차단(`Killed: 9`, 종료 코드 137)할 수 있습니다. 공식 릴리스 압축을 풀고 `CodeLedger.command`로 실행하면 격리 표시를 자동으로 정리하며, 필요하면 `xattr -dr com.apple.quarantine <폴더>`를 사용하세요. 그래도 실행이 막히면 시스템 설정 → 개인정보 보호 및 보안에서 차단된 항목을 허용하거나, 터미널에서 직접 `./codeledger gui`를 실행하세요.
 - Windows에서 처음 실행한 `.exe`는 서명되지 않은 빌드라 **SmartScreen** 경고("Windows의 PC 보호")가 뜰 수 있습니다. 공식 GitHub Release에서 받은 파일인지, `SHA256SUMS.txt` 체크섬이 맞는지 확인한 뒤 "추가 정보 → 실행"을 선택하세요. 출처가 불분명한 실행 파일은 실행하지 마세요.
 - 백업 복원은 현재 데이터를 덮어쓰므로, 복원할 백업 파일명과 시각을 확인한 뒤 실행하세요. 복원 직전 현재 데이터도 자동 백업됩니다.
 

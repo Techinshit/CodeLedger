@@ -18,7 +18,7 @@ import (
 // Version metadata. Release builds override appVersion/appCommit/appBuildDate
 // with -ldflags "-X main.appVersion=... -X main.appCommit=... -X main.appBuildDate=...".
 var (
-	appVersion   = "1.6.0"
+	appVersion   = "1.6.1"
 	appCommit    = "dev"
 	appBuildDate = "unknown"
 )

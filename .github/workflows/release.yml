@@ -69,6 +69,13 @@ jobs:
           mkdir -p dist
           go build -trimpath -ldflags "$LDFLAGS" -o "dist/${{ matrix.name }}${{ matrix.ext }}" .
           ls -l dist
+      - name: Ad-hoc sign (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          codesign --force --sign - --timestamp=none "dist/${{ matrix.name }}"
+          codesign --verify --verbose=2 "dist/${{ matrix.name }}"
       - name: SMOKE Windows
         if: runner.os == 'Windows'
         shell: pwsh
