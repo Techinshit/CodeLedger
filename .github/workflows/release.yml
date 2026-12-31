@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Required Notice: Copyright Techinshit (https://github.com/Techinshit)
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            name: codeledger-darwin-arm64
+            ext: ''
+          - os: macos-latest
+            goos: darwin
+            goarch: amd64
+            name: codeledger-darwin-amd64
+            ext: ''
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            name: codeledger-windows-amd64
+            ext: .exe
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            name: codeledger-linux-amd64
+            ext: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Compute build metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          commit="${GITHUB_SHA::7}"
+          date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "date=${date}" >> "$GITHUB_OUTPUT"
+          echo "ldflags=-s -w -X main.appVersion=${version} -X main.appCommit=${commit} -X main.appBuildDate=${date}" >> "$GITHUB_OUTPUT"
+      - name: Build binary
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+          LDFLAGS: ${{ steps.meta.outputs.ldflags }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -ldflags "$LDFLAGS" -o "dist/${{ matrix.name }}${{ matrix.ext }}" .
+          ls -l dist
+      - name: SMOKE Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = ".\dist\${{ matrix.name }}.exe"
+          $out = & $exe version
+          Write-Host $out
+          if ($out -notmatch [regex]::Escape("${{ steps.meta.outputs.version }}")) {
+            throw "Version mismatch: expected ${{ steps.meta.outputs.version }}, got $out"
+          }
+          if ($out -notmatch [regex]::Escape("${{ steps.meta.outputs.commit }}")) {
+            throw "Commit hash missing from version output: $out"
+          }
+          & $exe help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "help command failed with $LASTEXITCODE" }
+          Write-Host "Windows smoke test passed."
+      - name: Smoke test (Unix, native arch)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          want_arch="${{ matrix.goarch }}"
+          if [ "$want_arch" = "amd64" ]; then want_arch="x86_64"; fi
+          if [ "$want_arch" = "arm64" ]; then want_arch="arm64"; fi
+          host_arch="$(uname -m)"
+          if [ "$host_arch" != "$want_arch" ]; then
+            echo "Skipping native smoke test: host=$host_arch target=$want_arch"
+            exit 0
+          fi
+          out="$(./dist/${{ matrix.name }} version)"
+          echo "$out"
+          echo "$out" | grep -F "${{ steps.meta.outputs.version }}" >/dev/null
+          echo "$out" | grep -F "${{ steps.meta.outputs.commit }}" >/dev/null
+          ./dist/${{ matrix.name }} help >/dev/null
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.name }}
+          path: dist/${{ matrix.name }}${{ matrix.ext }}
+          if-no-files-found: error
+
+  release:
+    name: Package and publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          path: artifacts
+      - name: Package assets and checksums
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          rm -rf release
+          mkdir -p release
+          stage="$(mktemp -d)"
+          # macOS arm64 / amd64
+          for arch in arm64 amd64; do
+            dir="$stage/macos-$arch"
+            mkdir -p "$dir"
+            cp "artifacts/binary-codeledger-darwin-$arch/codeledger-darwin-$arch" "$dir/codeledger"
+            cp CodeLedger.command LICENSE.txt THIRD_PARTY_NOTICES.md README.md "$dir/"
+            chmod +x "$dir/codeledger" "$dir/CodeLedger.command"
+            (cd "$dir" && zip -q -r "$OLDPWD/release/codeledger-${version}-macos-${arch}.zip" .)
+          done
+          # Windows amd64
+          wdir="$stage/windows-amd64"
+          mkdir -p "$wdir"
+          cp "artifacts/binary-codeledger-windows-amd64/codeledger-windows-amd64.exe" "$wdir/codeledger.exe"
+          cp CodeLedger.bat LICENSE.txt THIRD_PARTY_NOTICES.md README.md "$wdir/"
+          (cd "$wdir" && zip -q -r "$OLDPWD/release/codeledger-${version}-windows-amd64.zip" .)
+          # Linux amd64
+          ldir="$stage/linux-amd64"
+          mkdir -p "$ldir"
+          cp "artifacts/binary-codeledger-linux-amd64/codeledger-linux-amd64" "$ldir/codeledger"
+          cp LICENSE.txt THIRD_PARTY_NOTICES.md README.md "$ldir/"
+          chmod +x "$ldir/codeledger"
+          tar -C "$ldir" -czf "release/codeledger-${version}-linux-amd64.tar.gz" .
+          (cd release && sha256sum codeledger-${version}-* > SHA256SUMS.txt)
+          ls -lh release
+          cat release/SHA256SUMS.txt
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" \
+            release/codeledger-* \
+            release/SHA256SUMS.txt \
+            --title "CodeLedger $GITHUB_REF_NAME" \
+            --generate-notes

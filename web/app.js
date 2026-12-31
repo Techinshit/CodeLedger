@@ -16,7 +16,17 @@
     jobTimer: null,
     activeTab: 'records',
     expandedSanctions: new Set(),
+    selectedRecords: new Set(),
+    selectedSanctions: new Set(),
+    visibleRecordIdxs: [],
+    visibleSanctionKeys: [],
+    importPreview: null,
+    importPreviewFile: null,
+    notifyEnabled: false,
   };
+
+  const PRESET_KEY = 'codeledger.presets.v1';
+  const NOTIFY_KEY = 'codeledger.notify.v1';
 
   // ---------------------------------------------------------------------
   // Helpers
@@ -162,6 +172,40 @@
     return `<div class="hist-line"><span class="hist-arrow">↩</span><span>${where} · ${esc(authorText(m))} · 작성 ${esc(shortDate(m.date))} · 최초 수집 ${esc(fmtShort(m.first_seen_at))} · ${runs}회 관측</span></div>`;
   }
 
+  function historyExclusionKey(g, p, c) {
+    return `history|${g || ''}|${p || ''}|${c || ''}`;
+  }
+
+  function sanctionExclusionKey(kind, key) {
+    return `sanction|${kind || ''}|${key || ''}`;
+  }
+
+  function findHistoryExclusion(g, p, c) {
+    const list = (state.data && state.data.exclusions) || [];
+    const want = historyExclusionKey(g, p, c);
+    return list.find((e) => e.kind === 'history' && historyExclusionKey(e.gallery_id, e.post_no, e.comment_no) === want) || null;
+  }
+
+  function findSanctionExclusion(kind, key) {
+    const list = (state.data && state.data.exclusions) || [];
+    return list.find((e) => e.kind === 'sanction' && e.target_kind === kind && String(e.target_key).toUpperCase() === String(key || '').toUpperCase()) || null;
+  }
+
+  function fmtHours(h) {
+    const v = Number(h) || 0;
+    if (v <= 0) return '0분';
+    if (v < 1) return `${Math.round(v * 60)}분`;
+    if (v < 48) return `${Math.round(v * 10) / 10}시간`;
+    return `${Math.round((v / 24) * 10) / 10}일`;
+  }
+
+  function localGet(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+  }
+  function localSet(key, val) {
+    try { localStorage.setItem(key, val); } catch (e) { /* ignore */ }
+  }
+
   function entryItem(e) {
     const href = safeUrl(e.post_url);
     const label = `${esc(e.gallery_id || '-')}/${esc(e.post_no || '-')}`;
@@ -227,23 +271,36 @@
     }
     $('baseDirChip').textContent = shortPath(d.base_dir);
     $('baseDirChip').title = d.base_dir;
-    $('footerVersion').textContent = 'CodeLedger v' + d.version;
+    $('footerVersion').textContent = 'CodeLedger v' + d.version + (d.commit && d.commit !== 'dev' ? ` · ${String(d.commit).slice(0, 7)}` : '');
 
     const urlInput = $('urlInput');
     if (!urlInput.value.trim()) urlInput.value = d.last_url || d.default_url || '';
+    autoGrowUrl();
 
     const a = d.analysis;
     if (!a) {
-      $('resultArea').classList.add('hidden');
       $('emptyState').classList.remove('hidden');
       renderEmpty();
+      $('resultArea').classList.remove('hidden');
+      $('resultArea').classList.add('no-analysis');
+      document.querySelectorAll('#tabs .tab').forEach((b) => {
+        if (['records', 'groups', 'dups', 'codehistory', 'sanctions'].includes(b.dataset.tab)) b.classList.add('hidden');
+      });
+      if (!['stats', 'search', 'manage'].includes(state.activeTab)) state.activeTab = 'stats';
       $('cntHistory').textContent = String((state.history.stats && state.history.stats.unique_codes) || 0);
+      $('cntManage').textContent = String((d.backups || []).length + (d.exclusions || []).length);
+      renderStatsTab();
+      renderManage();
+      renderExports();
+      switchTab(state.activeTab, false);
       setBusy(state.polling);
       return;
     }
 
     $('emptyState').classList.add('hidden');
     $('resultArea').classList.remove('hidden');
+    $('resultArea').classList.remove('no-analysis');
+    document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.remove('hidden'));
 
     renderPost(a);
     renderStats(a);
@@ -255,6 +312,8 @@
     renderDups();
     renderHistory();
     renderSanctions();
+    renderStatsTab();
+    renderManage();
     renderExports();
     switchTab(state.activeTab, false);
     setBusy(state.polling);
@@ -290,9 +349,19 @@
       `댓글 ${s.total_comments}건 (일반 ${s.top_level} · 대댓글 ${s.replies} · 삭제 ${s.deleted})`,
       `광고 ${s.ads}건 제외`,
       `API 집계 ${p.total_cnt}건`,
+      p.fetched_pages ? `${p.fetched_pages}페이지 수집` : '',
       `수집 ${fmtDT(p.collected_at)}`,
-    ];
+    ].filter(Boolean);
     $('postMeta').innerHTML = meta.map((m) => `<span>${esc(m)}</span>`).join('<span class="dot">·</span>');
+    const noteEl = $('postFetchNote');
+    if (noteEl) {
+      if (p.fetch_note) {
+        noteEl.textContent = '수집 진단: ' + p.fetch_note;
+        noteEl.classList.remove('hidden');
+      } else {
+        noteEl.classList.add('hidden');
+      }
+    }
     const link = $('postLink');
     link.href = safeUrl(p.url);
     link.classList.toggle('hidden', link.href === '#');
@@ -342,10 +411,18 @@
       {
         label: '제재 이력 재등장',
         value: s.sanction_hit_comments,
-        sub: `제재 대상 ${s.sanction_targets || 0}개 (코드 ${s.sanction_code_targets || 0} · 식별자 ${s.sanction_identifier_targets || 0})`,
+        sub: `제재 대상 ${s.sanction_targets || 0}개 (코드 ${s.sanction_code_targets || 0} · 식별자 ${s.sanction_identifier_targets || 0})` + (s.sanction_excluded_targets ? ` · 오탐 제외 ${s.sanction_excluded_targets}개` : ''),
         cls: s.sanction_hit_comments > 0 ? 'alert-danger' : (s.sanction_targets > 0 ? 'alert-warn' : ''),
       },
     ];
+    if (s.history_excluded > 0) {
+      cards.push({
+        label: '오탐 제외',
+        value: s.history_excluded,
+        sub: '과거 이력 중복에서 제외한 댓글',
+        cls: '',
+      });
+    }
     $('statGrid').innerHTML = cards.map((c) => `
       <div class="stat ${c.cls}">
         <div class="stat-label">${esc(c.label)}</div>
@@ -418,6 +495,7 @@
     $('cntHistory').textContent = String(hs.unique_codes || 0);
     const sancTargets = (state.data && state.data.sanctions && state.data.sanctions.targets) || [];
     $('cntSanctions').textContent = String(sancTargets.length);
+    $('cntManage').textContent = String(((state.data && state.data.backups) || []).length + ((state.data && state.data.exclusions) || []).length);
   }
 
   // ---- 전체기록 ---------------------------------------------------------
@@ -475,30 +553,61 @@
     return `${list}${button}`;
   }
 
+  function updateRecordBulkUI() {
+    const recBtn = $('btnBulkSanction');
+    const clrBtn = $('btnBulkSanctionClear');
+    if (recBtn) recBtn.disabled = state.selectedRecords.size === 0;
+    if (clrBtn) clrBtn.disabled = state.selectedRecords.size === 0;
+    const all = $('recCheckAll');
+    if (all) {
+      const vis = state.visibleRecordIdxs;
+      const sel = vis.filter((idx) => state.selectedRecords.has(String(idx))).length;
+      all.checked = vis.length > 0 && sel === vis.length;
+      all.indeterminate = sel > 0 && sel < vis.length;
+    }
+  }
+
   function renderRecords() {
     const a = state.data && state.data.analysis;
     if (!a) return;
+    const items = a.items || [];
+    const alive = new Set(items.map((it) => String(it.index)));
+    Array.from(state.selectedRecords).forEach((k) => { if (!alive.has(k)) state.selectedRecords.delete(k); });
+
     const q = $('recSearch').value.trim().toLowerCase();
     const f = $('recFilter').value;
-    const items = a.items || [];
     const rows = items.filter((it) => recMatchesFilter(it, f) && (!q || recHaystack(it).includes(q)));
+    state.visibleRecordIdxs = rows.map((it) => it.index);
     $('recCount').textContent = `${rows.length}건 표시 / 전체 ${items.length}건`;
     if (!rows.length) {
-      $('recBody').innerHTML = '<tr><td colspan="9" class="empty-cell">조건에 맞는 댓글이 없습니다.</td></tr>';
+      $('recBody').innerHTML = '<tr><td colspan="10" class="empty-cell">조건에 맞는 댓글이 없습니다.</td></tr>';
+      updateRecordBulkUI();
       return;
     }
+    const post = a.post || {};
     $('recBody').innerHTML = rows.map((it) => {
       const cur = (it.current_match_nos || []).length
         ? `<div class="mini-line"><span class="mini-label danger">현재 중복</span>${it.current_match_nos.map((n) => `<span class="mono">#${esc(n)}</span>`).join(', ')}</div>`
         : '';
-      const hist = (it.history_matches || []).map(historyLine).join('');
+      let hist = '';
+      if (it.history_excluded) {
+        const memo = it.exclusion_memo ? ` · 메모: ${esc(it.exclusion_memo)}` : '';
+        hist += `<div class="hist-excluded-note">과거 이력 오탐 제외됨${memo} <button type="button" class="link-btn hist-unexclude" data-gallery="${esc(post.gallery_id || '')}" data-post="${esc(post.post_no || '')}" data-comment="${esc(it.no)}">제외 해제</button></div>`;
+      }
+      hist += (it.history_matches || []).map(historyLine).join('');
+      if (it.dup_history && !it.history_excluded) {
+        hist += `<div><button type="button" class="link-btn hist-exclude" data-gallery="${esc(post.gallery_id || '')}" data-post="${esc(post.post_no || '')}" data-comment="${esc(it.no)}">오탐 제외</button></div>`;
+      }
       const dupCell = (cur || hist) ? cur + hist : '<span class="muted">—</span>';
       const hasSanc = (it.sanction_hits || []).length > 0;
+      const selected = state.selectedRecords.has(String(it.index));
       const cls = [];
       if (it.dup_current || it.dup_history) cls.push('row-dup');
       if (hasSanc) cls.push('row-sanction');
+      if (selected) cls.push('row-selected');
       const rowCls = cls.length ? ` class="${cls.join(' ')}"` : '';
       return `<tr${rowCls}>
+        <td class="col-check"><input type="checkbox" class="rec-check" data-idx="${esc(it.index)}" ${selected ? 'checked' : ''} aria-label="댓글 #${esc(it.no)} 선택"></td>
         <td class="muted">${it.index}</td>
         <td>${commentCell(it)}</td>
         <td>${authorCell(it)}</td>
@@ -510,6 +619,18 @@
         <td class="col-dup">${dupCell}</td>
       </tr>`;
     }).join('');
+    updateRecordBulkUI();
+  }
+
+  function onRecordBodyChange(ev) {
+    const cb = ev.target.closest ? ev.target.closest('.rec-check') : null;
+    if (!cb) return;
+    const key = String(cb.dataset.idx);
+    if (cb.checked) state.selectedRecords.add(key);
+    else state.selectedRecords.delete(key);
+    const row = cb.closest('tr');
+    if (row) row.classList.toggle('row-selected', cb.checked);
+    updateRecordBulkUI();
   }
 
   // ---- 식별자별정리 -----------------------------------------------------
@@ -704,6 +825,21 @@
     </div>`;
   }
 
+  function updateSanctionBulkUI() {
+    const delBtn = $('btnSancBulkDelete');
+    const exBtn = $('btnSancBulkExclude');
+    const has = state.selectedSanctions.size > 0;
+    if (delBtn) delBtn.disabled = !has;
+    if (exBtn) exBtn.disabled = !has;
+    const all = $('sancCheckAll');
+    if (all) {
+      const vis = state.visibleSanctionKeys;
+      const sel = vis.filter((k) => state.selectedSanctions.has(k)).length;
+      all.checked = vis.length > 0 && sel === vis.length;
+      all.indeterminate = sel > 0 && sel < vis.length;
+    }
+  }
+
   function renderSanctions() {
     const d = state.data;
     const san = (d && d.sanctions) || { total_entries: 0, targets: [], rounds: [] };
@@ -711,40 +847,62 @@
     const rounds = san.rounds || [];
     $('cntSanctions').textContent = String(targets.length);
 
-    // Drop expanded state for targets that no longer exist.
+    // Drop expanded/selected state for targets that no longer exist.
     const alive = new Set(targets.map(sanctionTargetKey));
     Array.from(state.expandedSanctions).forEach((k) => {
       if (!alive.has(k)) state.expandedSanctions.delete(k);
     });
+    Array.from(state.selectedSanctions).forEach((k) => {
+      if (!alive.has(k)) state.selectedSanctions.delete(k);
+    });
 
     const q = ($('sancSearch').value || '').trim().toLowerCase();
     const reappOnly = $('sancReappearOnly').checked;
+    const hideExcluded = $('sancHideExcluded') && $('sancHideExcluded').checked;
     const rows = targets.filter((t) => {
       if (reappOnly && !t.reappeared) return false;
+      if (hideExcluded && t.excluded) return false;
       if (!q) return true;
-      const hay = [t.target_kind, t.target, t.target_key, t.nickname, t.last_note,
+      const hay = [t.target_kind, t.target, t.target_key, t.nickname, t.last_note, t.exclusion_memo,
         (t.entries || []).map((e) => e.note || '').join(' '),
         (t.current_refs || []).join(' ')].join(' ').toLowerCase();
       return hay.includes(q);
     });
-    $('sancCount').textContent = `${rows.length}개 표시 / 전체 ${targets.length}개 · 누적 제재 기록 ${Number(san.total_entries) || 0}건`;
+    state.visibleSanctionKeys = rows.map(sanctionTargetKey);
+    const excludedCount = targets.filter((t) => t.excluded).length;
+    $('sancCount').textContent = `${rows.length}개 표시 / 전체 ${targets.length}개${excludedCount ? ` (오탐 제외 ${excludedCount}개)` : ''} · 누적 제재 기록 ${Number(san.total_entries) || 0}건`;
 
     const body = $('sancBody');
     if (!rows.length) {
       const msg = targets.length === 0
         ? '기록된 제재 이력이 없습니다. 위에서 직접 추가하거나, 게시글을 수집할 때 댓글 전체 삭제가 감지되면 자동으로 기록됩니다.'
         : '조건에 맞는 제재 대상이 없습니다.';
-      body.innerHTML = `<tr><td colspan="9" class="empty-cell">${esc(msg)}</td></tr>`;
+      body.innerHTML = `<tr><td colspan="10" class="empty-cell">${esc(msg)}</td></tr>`;
     } else {
       body.innerHTML = rows.map((t) => {
         const key = sanctionTargetKey(t);
         const expanded = state.expandedSanctions.has(key);
+        const selected = state.selectedSanctions.has(key);
         const count = Number(t.count) || 0;
-        const status = t.reappeared
-          ? `<span class="badge badge-danger">재등장</span><div class="cell-sub mono">${esc((t.current_refs || []).join(', '))}</div>`
-          : '<span class="muted">현재 스냅샷에 없음</span>';
+        let status;
+        if (t.excluded) {
+          const memo = t.exclusion_memo ? ` · 메모: ${esc(t.exclusion_memo)}` : '';
+          status = `<span class="badge badge-excluded">오탐 제외</span><div class="sanc-excluded-note">재등장 판정에서 제외됨${memo}</div>`;
+        } else if (t.reappeared) {
+          status = `<span class="badge badge-danger">재등장</span><div class="cell-sub mono">${esc((t.current_refs || []).join(', '))}</div>`;
+        } else {
+          status = '<span class="muted">현재 스냅샷에 없음</span>';
+        }
         const roundsText = (t.round_ids || []).length ? `<div class="cell-sub">자동 감지 ${(t.round_ids || []).length}회</div>` : '';
-        const row = `<tr${t.reappeared ? ' class="row-sanction"' : ''}>
+        const excludeBtn = t.excluded
+          ? `<button type="button" class="btn ghost small sanc-unexclude" data-kind="${esc(t.target_kind)}" data-key="${esc(t.target_key)}">제외 해제</button>`
+          : `<button type="button" class="btn ghost small sanc-exclude" data-kind="${esc(t.target_kind)}" data-key="${esc(t.target_key)}" data-target="${esc(t.target || t.target_key || '')}">오탐 제외</button>`;
+        const cls = [];
+        if (t.excluded) cls.push('row-excluded');
+        else if (t.reappeared) cls.push('row-sanction');
+        if (selected) cls.push('row-selected');
+        const row = `<tr${cls.length ? ` class="${cls.join(' ')}"` : ''}>
+          <td class="col-check"><input type="checkbox" class="sanc-check" data-key="${esc(key)}" ${selected ? 'checked' : ''} aria-label="제재 대상 ${esc(t.target || t.target_key || '')} 선택"></td>
           <td>${sanctionKindBadge(t.target_kind)}</td>
           <td><div class="cell-main strong mono sanc-target-main">${esc(t.target || t.target_key || '-')}</div>${roundsText}</td>
           <td>${esc(t.nickname || '-')}</td>
@@ -755,16 +913,29 @@
           <td>${status}</td>
           <td><div class="row-actions">
             <button type="button" class="btn ghost small sanc-toggle" data-key="${esc(key)}" aria-expanded="${expanded}">${expanded ? '내역 닫기' : `내역 ${count}`}</button>
+            ${excludeBtn}
             <button type="button" class="btn ghost small danger-text sanc-delete" data-kind="${esc(t.target_kind)}" data-key="${esc(t.target_key)}" data-target="${esc(t.target || t.target_key)}">전체 삭제</button>
           </div></td>
         </tr>`;
         const detail = expanded
-          ? `<tr class="sanc-entries-row"><td colspan="9">${renderSanctionEntries(t)}</td></tr>`
+          ? `<tr class="sanc-entries-row"><td colspan="10">${renderSanctionEntries(t)}</td></tr>`
           : '';
         return row + detail;
       }).join('');
     }
     renderSanctionRounds(rounds);
+    updateSanctionBulkUI();
+  }
+
+  function onSanctionBodyChange(ev) {
+    const cb = ev.target.closest ? ev.target.closest('.sanc-check') : null;
+    if (!cb) return;
+    const key = String(cb.dataset.key || '');
+    if (cb.checked) state.selectedSanctions.add(key);
+    else state.selectedSanctions.delete(key);
+    const row = cb.closest('tr');
+    if (row) row.classList.toggle('row-selected', cb.checked);
+    updateSanctionBulkUI();
   }
 
   // ---- 내보낸 파일 ------------------------------------------------------
@@ -791,6 +962,229 @@
         <a class="btn ghost small" href="${esc(f.url)}" download>다운로드</a>
       </div>`;
     }).join('');
+  }
+
+  // ---- 통계 -------------------------------------------------------------
+
+  function statsEmpty(msg) {
+    return `<div class="stats-empty">${esc(msg)}</div>`;
+  }
+
+  function renderStatsTab() {
+    const box = $('statsContent');
+    if (!box) return;
+    const st = state.data && state.data.stats;
+    if (!st) {
+      box.innerHTML = '<div class="stats-block">' + statsEmpty('통계를 계산할 장부가 없습니다. 게시글을 수집하거나 엑셀을 가져오면 통계가 표시됩니다.') + '</div>';
+      return;
+    }
+    const kpis = [
+      { label: '누적 기록', value: Number(st.total_records) || 0, sub: `게시글 ${Number(st.total_posts) || 0}개` },
+      { label: '고유 코드', value: Number(st.total_unique_codes) || 0, sub: `2회 이상 ${Number(st.total_duplicate_codes) || 0}개` },
+      { label: '식별자', value: Number(st.total_identifiers) || 0, sub: `복수 코드 제출 ${Number(st.total_multi_code_authors) || 0}명` },
+      { label: '제재 기록', value: Number(st.total_sanction_entries) || 0, sub: `대상 ${Number(st.total_sanction_targets) || 0}개` },
+      { label: '평균 재제재 간격', value: Number(st.avg_reoffend_hours) > 0 ? fmtHours(st.avg_reoffend_hours) : '—', sub: `재제재 대상 ${(st.sanction_reoffend || []).length}개` },
+      { label: '오탐 제외', value: Number(st.total_exclusions) || 0, sub: `과거 이력 ${Number(st.history_exclusions) || 0} · 제재 ${Number(st.sanction_exclusions) || 0}` },
+    ];
+    let html = `<div class="stats-block">
+      <h3>장부 통계</h3>
+      <p class="block-desc">누적 장부를 기준으로 계산한 요약입니다. 모든 값은 <code>data/ledger.json</code>에서 파생됩니다.</p>
+      <div class="stats-kpis">${kpis.map((k) => `<div class="stats-kpi"><div class="k-label">${esc(k.label)}</div><div class="k-value">${esc(k.value)}</div><div class="k-sub">${esc(k.sub)}</div></div>`).join('')}</div>
+    </div>`;
+
+    const reoff = st.sanction_reoffend || [];
+    let reoffBody;
+    if (!reoff.length) {
+      reoffBody = statsEmpty('재제재된 대상이 아직 없습니다. 같은 대상이 두 번 이상 제재 이력에 기록되면 간격이 여기에 표시됩니다.');
+    } else {
+      reoffBody = `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>구분</th><th>제재 대상</th><th class="num">제재 횟수</th><th>재제재 간격</th><th class="num">평균 간격</th><th>최초 제재</th><th>최근 제재</th></tr></thead>
+        <tbody>${reoff.map((r) => `<tr>
+          <td>${sanctionKindBadge(r.target_kind)}</td>
+          <td><span class="mono strong">${esc(r.target || r.target_key || '-')}</span></td>
+          <td class="num"><span class="badge badge-danger">${Number(r.count) || 0}회</span></td>
+          <td>${(r.intervals_hours || []).map((h) => `<span class="code-chip">${esc(fmtHours(h))}</span>`).join(' ')}</td>
+          <td class="num">${esc(fmtHours(r.avg_interval_hours))}</td>
+          <td class="nowrap mono small">${esc(fmtShort(r.first_at))}</td>
+          <td class="nowrap mono small">${esc(fmtShort(r.last_at))}</td>
+        </tr>`).join('')}</tbody></table></div>`;
+    }
+    html += `<div class="stats-block">
+      <h3>제재 재등장 간격</h3>
+      <p class="block-desc">같은 코드·식별자가 여러 번 제재된 경우, 제재 기록 사이의 평균 간격을 보여 줍니다.</p>
+      ${reoffBody}
+    </div>`;
+
+    const recs = (st.code_recurrences || []).slice(0, 50);
+    let recsBody;
+    if (!recs.length) {
+      recsBody = statsEmpty('2회 이상 등장한 코드가 아직 없습니다.');
+    } else {
+      recsBody = `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>코드</th><th class="num">등장 횟수</th><th class="num">서로 다른 식별자</th><th>최초 등장</th><th>최근 등장</th><th class="num">평균 재등장 간격</th></tr></thead>
+        <tbody>${recs.map((r) => `<tr>
+          <td><span class="code-chip dup">${esc(r.code)}</span></td>
+          <td class="num"><span class="badge badge-danger">${Number(r.count) || 0}</span></td>
+          <td class="num">${Number(r.unique_authors) || 0}</td>
+          <td class="nowrap mono small">${esc(fmtShort(r.first_seen))}</td>
+          <td class="nowrap mono small">${esc(fmtShort(r.last_seen))}</td>
+          <td class="num">${r.avg_interval_days > 0 ? esc(Math.round(r.avg_interval_days * 10) / 10) + '일' : '—'}</td>
+        </tr>`).join('')}</tbody></table></div>`;
+    }
+    html += `<div class="stats-block">
+      <h3>반복 등장 코드</h3>
+      <p class="block-desc">여러 번 등장한 코드의 재등장 간격입니다. 상위 50개만 표시합니다.</p>
+      ${recsBody}
+    </div>`;
+
+    const ids = (st.repeat_identifiers || []).slice(0, 50);
+    let idsBody;
+    if (!ids.length) {
+      idsBody = statsEmpty('반복 제출이 의심되는 식별자가 아직 없습니다.');
+    } else {
+      idsBody = `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>식별자</th><th>닉네임</th><th class="num">기록</th><th class="num">고유 코드</th><th class="num">게시글</th><th class="num">제재 횟수</th><th>최초</th><th>최근</th></tr></thead>
+        <tbody>${ids.map((r) => `<tr>
+          <td><div class="cell-main strong mono">${esc(r.identifier || '-')}</div><div class="cell-sub">${kindBadge(r.author_kind)}</div></td>
+          <td>${esc((r.nicknames || []).join(', ') || '-')}</td>
+          <td class="num">${Number(r.records) || 0}</td>
+          <td class="num">${Number(r.unique_codes) >= 2 ? `<span class="badge badge-warn">${Number(r.unique_codes)}</span>` : Number(r.unique_codes) || 0}</td>
+          <td class="num">${Number(r.posts) || 0}</td>
+          <td class="num">${Number(r.sanction_count) > 0 ? `<span class="badge badge-danger">${Number(r.sanction_count)}회</span>` : '<span class="muted">—</span>'}</td>
+          <td class="nowrap mono small">${esc(fmtShort(r.first_seen))}</td>
+          <td class="nowrap mono small">${esc(fmtShort(r.last_seen))}</td>
+        </tr>`).join('')}</tbody></table></div>`;
+    }
+    html += `<div class="stats-block">
+      <h3>반복 제출 식별자</h3>
+      <p class="block-desc">서로 다른 코드를 2개 이상 제출했거나 여러 게시글에 등장했거나 제재 이력이 있는 식별자입니다. 상위 50명만 표시합니다.</p>
+      ${idsBody}
+    </div>`;
+
+    const posts = (st.posts || []).slice(0, 50);
+    let postsBody;
+    if (!posts.length) {
+      postsBody = statsEmpty('수집된 게시글이 없습니다.');
+    } else {
+      postsBody = `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>게시글</th><th>제목</th><th class="num">기록</th><th class="num">고유 코드</th><th class="num">식별자</th><th class="num">댓글</th><th>최근 수집</th></tr></thead>
+        <tbody>${posts.map((r) => {
+          const href = safeUrl(r.post_url);
+          const label = `${esc(r.gallery_id || '-')}/${esc(r.post_no || '-')}`;
+          const link = href !== '#'
+            ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+            : label;
+          return `<tr>
+            <td class="mono">${link}</td>
+            <td>${esc(r.post_title || '—')}</td>
+            <td class="num">${Number(r.records) || 0}</td>
+            <td class="num">${Number(r.unique_codes) || 0}</td>
+            <td class="num">${Number(r.unique_authors) || 0}</td>
+            <td class="num">${Number(r.comments) || 0}</td>
+            <td class="nowrap mono small">${esc(fmtShort(r.last_seen))}</td>
+          </tr>`;
+        }).join('')}</tbody></table></div>`;
+    }
+    html += `<div class="stats-block">
+      <h3>게시글별 추이</h3>
+      <p class="block-desc">게시글별 누적 기록 수와 고유 코드·식별자 수입니다. 최근 수집 순으로 상위 50개만 표시합니다.</p>
+      ${postsBody}
+    </div>`;
+
+    const daily = st.daily || [];
+    let dailyBody;
+    if (!daily.length) {
+      dailyBody = statsEmpty('일별 기록이 없습니다.');
+    } else {
+      const max = Math.max(1, ...daily.map((d) => Number(d.records) || 0));
+      dailyBody = `<div class="daily-bars" aria-label="일별 신규 기록 수">${daily.map((d) => {
+        const h = Math.max(3, Math.round(((Number(d.records) || 0) / max) * 100));
+        return `<div class="daily-bar-wrap" title="${esc(d.date)} · 기록 ${Number(d.records) || 0}건 · 댓글 ${Number(d.comments) || 0}건 · 게시글 ${Number(d.posts) || 0}개">
+          <div class="daily-bar" style="height:${h}%"></div>
+          <div class="daily-label">${esc(String(d.date).slice(5))}</div>
+        </div>`;
+      }).join('')}</div>`;
+    }
+    html += `<div class="stats-block">
+      <h3>일별 신규 기록 추이</h3>
+      <p class="block-desc">최근 30일 동안 처음 장부에 기록된 코드 수입니다.</p>
+      ${dailyBody}
+    </div>`;
+    box.innerHTML = html;
+  }
+
+  // ---- 백업·관리 ---------------------------------------------------------
+
+  function renderBackups() {
+    const box = $('backupList');
+    if (!box) return;
+    const backups = (state.data && state.data.backups) || [];
+    if (!backups.length) {
+      box.innerHTML = '<div class="manage-empty">저장된 백업이 없습니다. 위의 [지금 백업 만들기]를 누르거나 데이터를 저장하면 자동으로 만들어집니다.</div>';
+      return;
+    }
+    box.innerHTML = backups.map((b) => {
+      const kind = b.kind === 'snapshot'
+        ? '<span class="badge badge-info">스냅샷</span>'
+        : '<span class="badge badge-neutral">장부</span>';
+      return `<div class="manage-item">
+        ${kind}
+        <div class="m-main">
+          <div class="m-title mono">${esc(b.name)}</div>
+          <div class="m-sub">${esc(fmtBytes(b.size))} · ${esc(fmtDT(b.mod_time))}</div>
+        </div>
+        <button type="button" class="btn ghost small backup-restore" data-name="${esc(b.name)}" data-kind="${esc(b.kind)}">이 백업으로 복원</button>
+      </div>`;
+    }).join('');
+  }
+
+  function renderImportHistory() {
+    const box = $('importHistory');
+    if (!box) return;
+    const imports = (state.data && state.data.imports) || [];
+    if (!imports.length) {
+      box.innerHTML = '<div class="manage-empty">장부에 엑셀을 가져온 이력이 없습니다.</div>';
+      return;
+    }
+    box.innerHTML = imports.map((r, i) => `<div class="manage-item">
+      <span class="badge ${Number(r.added) > 0 ? 'badge-ok' : 'badge-muted'}">${i === 0 ? '최근' : '이력'}</span>
+      <div class="m-main">
+        <div class="m-title">${esc((r.files || []).join(', ') || '-')}</div>
+        <div class="m-sub">${esc(fmtDT(r.at))} · ${Number(r.rows_read) || 0}행 읽음 · 신규 ${Number(r.added) || 0}건 · 건너뜀 ${Number(r.skipped) || 0}건${r.backup_name ? ` · 백업 ${esc(r.backup_name)}` : ''}</div>
+      </div>
+      ${i === 0 && r.undoable ? `<button type="button" class="btn ghost small danger-text import-undo" data-id="${esc(r.id)}">이 가져오기 되돌리기</button>` : ''}
+    </div>`).join('');
+  }
+
+  function renderExclusions() {
+    const box = $('exclusionList');
+    if (!box) return;
+    const exclusions = (state.data && state.data.exclusions) || [];
+    if (!exclusions.length) {
+      box.innerHTML = '<div class="manage-empty">등록된 오탐 제외가 없습니다.</div>';
+      return;
+    }
+    box.innerHTML = exclusions.map((e) => {
+      const kind = e.kind === 'history'
+        ? '<span class="badge badge-warn">과거 이력</span>'
+        : '<span class="badge badge-neutral">제재 대상</span>';
+      return `<div class="manage-item">
+        ${kind}
+        <div class="m-main">
+          <div class="m-title mono">${esc(e.target || e.target_key || e.id)}</div>
+          <div class="m-sub">${e.memo ? '메모: ' + esc(e.memo) + ' · ' : ''}등록 ${esc(fmtShort(e.created_at))} · ID ${esc(e.id)}</div>
+        </div>
+        <button type="button" class="btn ghost small danger-text exclusion-delete" data-id="${esc(e.id)}">제외 해제</button>
+      </div>`;
+    }).join('');
+  }
+
+  function renderManage() {
+    renderBackups();
+    renderImportHistory();
+    renderExclusions();
+    const d = state.data || {};
+    $('cntManage').textContent = String((d.backups || []).length + (d.exclusions || []).length);
   }
 
   // ---- 과거이력 검색 ----------------------------------------------------
@@ -832,7 +1226,7 @@
       b.classList.toggle('active', active);
       b.setAttribute('aria-selected', active ? 'true' : 'false');
     });
-    const panels = ['records', 'groups', 'dups', 'codehistory', 'sanctions', 'search'];
+    const panels = ['records', 'groups', 'dups', 'codehistory', 'sanctions', 'stats', 'search', 'manage'];
     panels.forEach((name) => {
       const el = $('panel-' + name);
       if (el) el.classList.toggle('hidden', name !== tab);
@@ -872,7 +1266,10 @@
     const box = $('progressBox');
     const failed = !!job.error;
     const running = !!job.running;
-    const stage = Math.max(0, Math.min(4, Number(job.stage) || 0));
+    const rawStage = Math.max(0, Number(job.stage) || 0);
+    const totalStages = Math.max(4, Number(job.total) || 4);
+    const multi = totalStages > 4;
+    const stage = multi ? ((Math.max(1, rawStage) - 1) % 4) + 1 : Math.max(0, Math.min(4, rawStage));
     box.classList.toggle('failed', failed);
     box.classList.toggle('done', !failed && !!job.done && !running);
 
@@ -895,8 +1292,9 @@
 
     const pctByStage = [6, 16, 40, 68, 92];
     let pct;
-    if (failed) pct = pctByStage[Math.min(stage, 4)] || 8;
+    if (failed) pct = multi ? Math.max(4, Math.round((rawStage / totalStages) * 100)) : (pctByStage[Math.min(stage, 4)] || 8);
     else if (job.done) pct = 100;
+    else if (multi) pct = Math.max(3, Math.min(99, Math.round((rawStage / totalStages) * 100)));
     else pct = pctByStage[Math.min(stage, 4)] || 4;
     $('progressBar').style.width = pct + '%';
     $('progressSpinner').classList.toggle('hidden', !running);
@@ -905,7 +1303,10 @@
     let msg;
     if (failed) msg = '오류: ' + job.error;
     else if (job.done) msg = job.message ? ('완료 — ' + job.message) : '완료했습니다.';
-    else msg = job.message || job.stage_title || '준비 중...';
+    else {
+      const prefix = Number(job.url_total) > 1 ? `[${Number(job.url_index) || 1}/${job.url_total}] ` : '';
+      msg = prefix + (job.message || job.stage_title || '준비 중...');
+    }
     msgEl.textContent = msg;
     msgEl.classList.toggle('error-text', failed);
   }
@@ -955,10 +1356,14 @@
     try {
       await loadState();
       const s = state.data && state.data.analysis ? state.data.analysis.summary : null;
+      const reapp = job.reappeared || [];
+      if (reapp.length) notifyReappeared(reapp);
       if (job.wipe) {
         showToast(`댓글 전체 삭제 감지 — 제재 이력에 코드 ${job.wipe.code_count}개 · 식별자 ${job.wipe.identifier_count}명을 자동 기록했습니다.`);
+      } else if (reapp.length) {
+        showToast(`제재 이력 재등장 ${reapp.length}건 감지 — ${reapp.slice(0, 3).join(', ')}${reapp.length > 3 ? ' 외' : ''}`, 'error');
       } else if (s) {
-        showToast(`수집 완료 — 댓글 ${s.total_comments}건 · 고유 코드 ${s.unique_codes}개 · 중복 ${s.dup_rows}건`);
+        showToast(`수집 완료 — 댓글 ${s.total_comments}건 · 고유 코드 ${s.unique_codes}개 · 중복 ${s.dup_rows}건${job.failed ? ` (실패 ${job.failed}건)` : ''}`);
       } else {
         showToast('수집을 완료했습니다.');
       }
@@ -967,22 +1372,41 @@
     }
   }
 
+  function splitUrls(text) {
+    const seen = new Set();
+    const out = [];
+    String(text || '').split(/[\s,;]+/).forEach((tok) => {
+      const u = tok.trim();
+      if (!u) return;
+      const key = u.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(u);
+    });
+    return out;
+  }
+
   async function onCollectSubmit(ev) {
     ev.preventDefault();
     if (state.polling) return;
-    const url = $('urlInput').value.trim();
-    if (!url) {
+    const urls = splitUrls($('urlInput').value);
+    if (!urls.length) {
       showCollectError('게시글 주소를 입력하세요.');
       $('urlInput').focus();
       return;
     }
+    if (urls.length > 50) {
+      showCollectError('한 번에 최대 50개 URL까지만 수집할 수 있습니다.');
+      return;
+    }
     $('collectError').classList.add('hidden');
-    showProgress({ stage: 0, total: 4, running: true, message: '요청을 보내는 중...', logs: [] });
+    showProgress({ stage: 0, total: 4 * urls.length, running: true, message: urls.length > 1 ? `${urls.length}개 게시글을 순서대로 수집합니다...` : '요청을 보내는 중...', logs: [] });
     try {
       const res = await api('/api/collect', {
         method: 'POST',
         json: {
-          url,
+          url: urls[0],
+          urls,
           sort: $('sortSelect').value,
           code_regex: $('regexInput').value.trim(),
           no_export: !$('exportCheck').checked,
@@ -995,6 +1419,158 @@
       setBusy(false);
       $('progressBox').classList.add('hidden');
       showCollectError(e.message);
+    }
+  }
+
+  function autoGrowUrl() {
+    const t = $('urlInput');
+    if (!t) return;
+    t.style.height = 'auto';
+    t.style.height = Math.min(Math.max(t.scrollHeight, 50), 160) + 'px';
+  }
+
+  // ---- 알림 / 소리 -------------------------------------------------------
+
+  let audioCtx = null;
+
+  function updateNotifyButton() {
+    const btn = $('btnNotify');
+    if (!btn) return;
+    btn.textContent = state.notifyEnabled ? '알림 끄기' : '알림 켜기';
+    btn.title = state.notifyEnabled
+      ? '제재 대상이 다시 등장하면 브라우저 알림과 소리로 알려줍니다 (켜짐)'
+      : '제재 대상이 다시 등장하면 브라우저 알림과 소리로 알려줍니다 (꺼짐)';
+    btn.classList.toggle('notify-on', !!state.notifyEnabled);
+  }
+
+  function playBeep() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      const now = audioCtx.currentTime;
+      [880, 1175, 880].forEach((freq, i) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const t = now + i * 0.18;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.18, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + 0.18);
+      });
+    } catch (e) { /* audio is best-effort */ }
+  }
+
+  function notifyReappeared(labels) {
+    if (!state.notifyEnabled) return;
+    playBeep();
+    const shown = labels.slice(0, 5).join(', ') + (labels.length > 5 ? ` 외 ${labels.length - 5}개` : '');
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification('CodeLedger — 제재 대상 재등장', {
+          body: `${labels.length}건: ${shown}`,
+          tag: 'codeledger-sanction-reappear',
+        });
+        n.onclick = () => { window.focus(); n.close(); };
+      }
+    } catch (e) { /* notifications are best-effort */ }
+  }
+
+  async function onToggleNotify() {
+    state.notifyEnabled = !state.notifyEnabled;
+    localSet(NOTIFY_KEY, state.notifyEnabled ? '1' : '0');
+    updateNotifyButton();
+    if (state.notifyEnabled) {
+      try {
+        if ('Notification' in window && Notification.permission === 'default') {
+          const perm = await Notification.requestPermission();
+          if (perm !== 'granted') showToast('브라우저 알림 권한이 없어 소리 알림만 재생됩니다.');
+          else showToast('제재 대상 재등장 알림과 소리를 켰습니다.');
+        } else if ('Notification' in window && Notification.permission === 'denied') {
+          showToast('브라우저 알림 권한이 거부되어 소리 알림만 재생됩니다.');
+        } else {
+          showToast('제재 대상 재등장 알림과 소리를 켰습니다.');
+        }
+      } catch (e) { /* ignore */ }
+      playBeep();
+    } else {
+      showToast('재등장 알림을 껐습니다.');
+    }
+  }
+
+  // ---- 프리셋 ------------------------------------------------------------
+
+  function loadPresets() {
+    try {
+      const raw = localGet(PRESET_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((p) => p && typeof p.name === 'string') : [];
+    } catch (e) { return []; }
+  }
+
+  function savePresets(list) {
+    localSet(PRESET_KEY, JSON.stringify(list));
+    renderPresetSelect();
+  }
+
+  function renderPresetSelect() {
+    const sel = $('presetSelect');
+    if (!sel) return;
+    const prev = sel.value;
+    const presets = loadPresets();
+    sel.innerHTML = '<option value="">저장된 프리셋 없음</option>' + presets.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('');
+    if (prev && Number(prev) < presets.length) sel.value = prev;
+  }
+
+  function applyPreset() {
+    const sel = $('presetSelect');
+    if (!sel || sel.value === '') return;
+    const p = loadPresets()[Number(sel.value)];
+    if (!p) return;
+    $('sortSelect').value = ['D', 'N', 'R'].includes(p.sort) ? p.sort : 'D';
+    $('regexInput').value = p.regex || '';
+    $('exportCheck').checked = p.export !== false;
+    showToast(`프리셋 "${p.name}" 옵션을 불러왔습니다.`);
+  }
+
+  function saveCurrentPreset() {
+    const name = window.prompt('프리셋 이름을 입력하세요.', '');
+    if (name === null) return;
+    const trimmed = name.trim();
+    if (!trimmed) { showToast('프리셋 이름이 비어 있습니다.', 'error'); return; }
+    const list = loadPresets().filter((p) => p.name !== trimmed);
+    list.push({ name: trimmed, sort: $('sortSelect').value, regex: $('regexInput').value.trim(), export: $('exportCheck').checked });
+    savePresets(list);
+    const idx = list.findIndex((p) => p.name === trimmed);
+    $('presetSelect').value = String(idx);
+    showToast(`프리셋 "${trimmed}"을(를) 저장했습니다.`);
+  }
+
+  function deleteCurrentPreset() {
+    const sel = $('presetSelect');
+    if (!sel || sel.value === '') { showToast('삭제할 프리셋을 선택하세요.', 'error'); return; }
+    const list = loadPresets();
+    const p = list[Number(sel.value)];
+    if (!p) return;
+    if (!window.confirm(`프리셋 "${p.name}"을(를) 삭제할까요?`)) return;
+    list.splice(Number(sel.value), 1);
+    sel.value = '';
+    savePresets(list);
+    showToast('프리셋을 삭제했습니다.');
+  }
+
+  function setPrivacy(on) {
+    document.body.classList.toggle('privacy-mode', !!on);
+    const btn = $('btnPrivacy');
+    if (btn) {
+      btn.textContent = on ? '화면 숨김 해제 (Esc)' : '화면 숨김';
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
   }
 
@@ -1067,9 +1643,80 @@
     }
   }
 
+  function resetImportUI() {
+    state.importPreview = null;
+    state.importPreviewFile = null;
+    $('importPreview').innerHTML = '';
+    $('btnImport').disabled = true;
+    const has = !!($('importFile').files && $('importFile').files.length);
+    $('btnImportPreview').disabled = !has;
+  }
+
+  function renderImportPreview(p) {
+    const box = $('importPreview');
+    if (!p) { box.innerHTML = ''; return; }
+    const sample = p.sample || [];
+    const rowsHtml = sample.length
+      ? `<div class="preview-table-wrap"><table class="preview-table">
+          <thead><tr><th>코드</th><th>게시글</th><th>댓글</th><th>작성자</th><th>닉네임</th><th>작성일</th><th>제목</th></tr></thead>
+          <tbody>${sample.map((r) => `<tr>
+            <td class="mono">${esc(r.code)}</td>
+            <td class="mono">${esc(r.gallery_id || '-')}/${esc(r.post_no || '-')}</td>
+            <td class="mono">#${esc(r.comment_no || '-')}</td>
+            <td>${kindBadge(r.author_kind)} <span class="mono">${esc(r.author_display || '-')}</span></td>
+            <td>${esc(r.nickname || '-')}</td>
+            <td class="mono">${esc(fmtDT(r.date))}</td>
+            <td class="wrap">${esc(r.post_title || '-')}</td>
+          </tr>`).join('')}</tbody></table></div>`
+      : '<div class="muted small">미리보기 샘플이 없습니다.</div>';
+    box.innerHTML = `<div class="preview-card">
+      <div class="preview-head">
+        <span class="badge badge-info">미리보기</span>
+        <span class="strong">${esc(p.file || '')}</span>
+        <span class="muted">${Number(p.rows_read) || 0}행 읽음 · 신규 <b>${Number(p.added) || 0}</b>건 추가 예정 · 건너뜀 ${Number(p.skipped) || 0}건 · 현재 장부 ${Number(p.ledger_total) || 0}건</span>
+      </div>
+      <div class="section-desc small" style="margin-bottom:8px">아직 장부에 저장하지 않았습니다. 내용을 확인한 뒤 [장부에 가져오기]를 누르세요.${sample.length ? ` (샘플 ${sample.length}건)` : ''}</div>
+      ${rowsHtml}
+    </div>`;
+  }
+
+  async function onImportPreview() {
+    const file = $('importFile').files && $('importFile').files[0];
+    if (!file) return;
+    const btn = $('btnImportPreview');
+    const box = $('importResult');
+    btn.disabled = true;
+    btn.textContent = '미리보기 중...';
+    box.innerHTML = '';
+    state.importPreview = null;
+    state.importPreviewFile = null;
+    $('btnImport').disabled = true;
+    $('importPreview').innerHTML = '<div class="muted small">엑셀 파일을 읽는 중...</div>';
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api('/api/import/preview', { method: 'POST', form: fd });
+      state.importPreview = res.preview;
+      state.importPreviewFile = file;
+      renderImportPreview(res.preview);
+      $('btnImport').disabled = false;
+    } catch (e) {
+      $('importPreview').innerHTML = `<div class="import-msg error">${esc(e.message)}</div>`;
+    } finally {
+      btn.textContent = '미리보기';
+      btn.disabled = !($('importFile').files && $('importFile').files.length);
+    }
+  }
+
   async function onImportClick() {
     const file = $('importFile').files && $('importFile').files[0];
     if (!file) return;
+    if (!state.importPreview || state.importPreviewFile !== file) {
+      showToast('먼저 [미리보기]로 추가될 기록을 확인하세요.', 'error');
+      await onImportPreview();
+      return;
+    }
+    if (!window.confirm(`장부에 가져올까요?\n\n신규 ${state.importPreview.added}건 추가 예정 / 건너뜀 ${state.importPreview.skipped}건\n가져오기 전 자동 백업이 만들어집니다.`)) return;
     const btn = $('btnImport');
     const box = $('importResult');
     btn.disabled = true;
@@ -1080,14 +1727,15 @@
       fd.append('file', file);
       const res = await api('/api/import', { method: 'POST', form: fd });
       await loadState();
-      box.innerHTML = `<div class="import-msg ok">${esc(res.file)}: ${res.rows_read}행 읽음 → 신규 <b>${res.added}</b>건 추가, 이미 있는 기록 ${res.skipped}건 건너뜀 (장부 총 ${res.ledger_total}건)</div>`;
+      box.innerHTML = `<div class="import-msg ok">${esc(res.file)}: ${res.rows_read}행 읽음 → 신규 <b>${res.added}</b>건 추가, 이미 있는 기록 ${res.skipped}건 건너뜀 (장부 총 ${res.ledger_total}건)${res.backup_name ? ` · 가져오기 전 백업 <code>${esc(res.backup_name)}</code>` : ''}</div>`;
       $('importFile').value = '';
+      resetImportUI();
       showToast(res.added > 0 ? `장부에 ${res.added}건을 추가했습니다.` : '새로 추가된 기록이 없습니다. (모두 이미 있는 기록)');
     } catch (e) {
       box.innerHTML = `<div class="import-msg error">${esc(e.message)}</div>`;
+      btn.disabled = false;
     } finally {
       btn.textContent = '장부에 가져오기';
-      btn.disabled = !($('importFile').files && $('importFile').files.length);
     }
   }
 
@@ -1276,6 +1924,214 @@
     }
   }
 
+  // ---- 오탐 제외 / 일괄 작업 / 백업 -------------------------------------
+
+  async function onRecordActionClick(ev) {
+    const exBtn = ev.target.closest ? ev.target.closest('.hist-exclude') : null;
+    const unBtn = ev.target.closest ? ev.target.closest('.hist-unexclude') : null;
+    const btn = exBtn || unBtn;
+    if (!btn) return;
+    const payload = {
+      kind: 'history',
+      gallery_id: btn.dataset.gallery || '',
+      post_no: btn.dataset.post || '',
+      comment_no: btn.dataset.comment || '',
+    };
+    if (exBtn) {
+      const memo = window.prompt('이 댓글을 과거 이력 중복 판정에서 제외합니다.\n메모를 입력하세요 (선택):', '');
+      if (memo === null) return;
+      payload.memo = memo.trim();
+    }
+    btn.disabled = true;
+    try {
+      const res = exBtn
+        ? await api('/api/exclusion/add', { method: 'POST', json: payload })
+        : await api('/api/exclusion/delete', { method: 'POST', json: payload });
+      await loadState();
+      showToast(res.message || (exBtn ? '오탐 제외를 저장했습니다.' : '오탐 제외를 해제했습니다.'));
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message, 'error');
+    }
+  }
+
+  async function onBulkSanction() {
+    const a = state.data && state.data.analysis;
+    if (!a) return;
+    const items = [];
+    const seen = new Set();
+    const chosen = (a.items || []).filter((it) => state.selectedRecords.has(String(it.index)));
+    chosen.forEach((it) => {
+      (it.codes || []).forEach((c) => {
+        const k = 'code|' + String(c).toUpperCase();
+        if (seen.has(k)) return;
+        seen.add(k);
+        items.push({ target_kind: 'code', target_key: c, target: c });
+      });
+      if ((it.author_kind === '식별코드' || it.author_kind === 'IP') && it.author_key) {
+        const k = 'identifier|' + it.author_key;
+        if (!seen.has(k)) {
+          seen.add(k);
+          items.push({ target_kind: 'identifier', target_key: it.author_key, target: it.identifier, nickname: it.nickname });
+        }
+      }
+    });
+    if (!items.length) {
+      showToast('선택한 댓글에 기록할 코드나 식별자가 없습니다.', 'error');
+      return;
+    }
+    if (!window.confirm(`선택한 댓글 ${chosen.length}건의 코드·식별자 ${items.length}개를 제재 이력에 기록할까요?`)) return;
+    const btn = $('btnBulkSanction');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/sanction', {
+        method: 'POST',
+        json: { items, note: `선택 댓글 ${chosen.length}건 일괄 기록` },
+      });
+      state.selectedRecords.clear();
+      await loadState();
+      showToast(res.message || `제재 이력에 ${res.added}건을 추가했습니다.`);
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message, 'error');
+    }
+  }
+
+  function selectedSanctionTargets() {
+    const targets = (state.data && state.data.sanctions && state.data.sanctions.targets) || [];
+    return targets.filter((t) => state.selectedSanctions.has(sanctionTargetKey(t)));
+  }
+
+  async function onBulkSanctionDelete() {
+    const chosen = selectedSanctionTargets();
+    if (!chosen.length) return;
+    if (!window.confirm(`선택한 제재 대상 ${chosen.length}개의 제재 이력을 모두 삭제할까요?\n\n삭제하면 해당 대상의 제재 횟수와 재등장 표시가 사라집니다.`)) return;
+    const btn = $('btnSancBulkDelete');
+    btn.disabled = true;
+    try {
+      const items = chosen.map((t) => ({ target_kind: t.target_kind, target_key: t.target_key, target: t.target || t.target_key }));
+      const res = await api('/api/sanction/delete', { method: 'POST', json: { items } });
+      state.selectedSanctions.clear();
+      await loadState();
+      showToast(res.message || '선택한 제재 기록을 삭제했습니다.');
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message, 'error');
+    }
+  }
+
+  async function onBulkSanctionExclude() {
+    const chosen = selectedSanctionTargets();
+    if (!chosen.length) return;
+    const memo = window.prompt(`선택한 제재 대상 ${chosen.length}개를 오탐 제외(재등장 판정 제외)합니다.\n메모를 입력하세요 (선택):`, '');
+    if (memo === null) return;
+    const btn = $('btnSancBulkExclude');
+    btn.disabled = true;
+    let ok = 0;
+    try {
+      for (const t of chosen) {
+        await api('/api/exclusion/add', {
+          method: 'POST',
+          json: { kind: 'sanction', target_kind: t.target_kind, target_key: t.target_key, memo: memo.trim() },
+        });
+        ok++;
+      }
+      state.selectedSanctions.clear();
+      await loadState();
+      showToast(`오탐 제외 ${ok}건을 저장했습니다.`);
+    } catch (e) {
+      await loadState().catch(() => {});
+      showToast(e.message, 'error');
+    } finally {
+      btn.disabled = state.selectedSanctions.size === 0;
+    }
+  }
+
+  async function onSanctionExcludeClick(ev) {
+    const exBtn = ev.target.closest ? ev.target.closest('.sanc-exclude') : null;
+    const unBtn = ev.target.closest ? ev.target.closest('.sanc-unexclude') : null;
+    const btn = exBtn || unBtn;
+    if (!btn) return;
+    const payload = { kind: 'sanction', target_kind: btn.dataset.kind, target_key: btn.dataset.key };
+    if (exBtn) {
+      const memo = window.prompt(`"${btn.dataset.target || btn.dataset.key}" 대상을 오탐 제외(재등장 판정 제외)합니다.\n메모를 입력하세요 (선택):`, '');
+      if (memo === null) return;
+      payload.memo = memo.trim();
+    }
+    btn.disabled = true;
+    try {
+      const res = exBtn
+        ? await api('/api/exclusion/add', { method: 'POST', json: payload })
+        : await api('/api/exclusion/delete', { method: 'POST', json: payload });
+      await loadState();
+      showToast(res.message || (exBtn ? '오탐 제외를 저장했습니다.' : '오탐 제외를 해제했습니다.'));
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message, 'error');
+    }
+  }
+
+  async function onBackupCreate() {
+    const btn = $('btnBackupCreate');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/backup/create', { method: 'POST', json: {} });
+      await loadState();
+      showToast(res.message || '백업을 만들었습니다.');
+    } catch (e) {
+      showToast(e.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function onBackupListClick(ev) {
+    const btn = ev.target.closest ? ev.target.closest('.backup-restore') : null;
+    if (!btn) return;
+    const name = btn.dataset.name || '';
+    const label = btn.dataset.kind === 'snapshot' ? '스냅샷' : '장부';
+    if (!window.confirm(`${label} 백업 "${name}"으로 복원할까요?\n\n현재 ${label} 데이터가 이 백업으로 덮어써집니다. 복원 직전 현재 파일은 자동으로 백업됩니다.`)) return;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/backup/restore', { method: 'POST', json: { name } });
+      await loadState();
+      showToast(res.message || '백업을 복원했습니다.');
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message, 'error');
+    }
+  }
+
+  async function onImportHistoryClick(ev) {
+    const btn = ev.target.closest ? ev.target.closest('.import-undo') : null;
+    if (!btn) return;
+    if (!window.confirm('가장 최근 가져오기를 되돌릴까요?\n\n그 가져오기에서 추가된 기록만 제거하고, 이후 수집·편집한 기록은 유지합니다.')) return;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/import/undo', { method: 'POST', json: {} });
+      await loadState();
+      showToast(res.message || '최근 가져오기를 되돌렸습니다.');
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message, 'error');
+    }
+  }
+
+  async function onExclusionListClick(ev) {
+    const btn = ev.target.closest ? ev.target.closest('.exclusion-delete') : null;
+    if (!btn) return;
+    if (!window.confirm('이 오탐 제외를 해제할까요?\n\n해제하면 다시 중복/재등장 판정에 포함됩니다.')) return;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/exclusion/delete', { method: 'POST', json: { id: btn.dataset.id } });
+      await loadState();
+      showToast(res.message || '오탐 제외를 해제했습니다.');
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message, 'error');
+    }
+  }
+
   // ---------------------------------------------------------------------
   // Boot
   // ---------------------------------------------------------------------
@@ -1303,6 +2159,21 @@
     $('histDupOnly').addEventListener('change', renderHistory);
 
     $('recBody').addEventListener('click', onQuickSanction);
+    $('recBody').addEventListener('click', onRecordActionClick);
+    $('recBody').addEventListener('change', onRecordBodyChange);
+    $('recCheckAll').addEventListener('change', () => {
+      const on = $('recCheckAll').checked;
+      state.visibleRecordIdxs.forEach((idx) => {
+        if (on) state.selectedRecords.add(String(idx));
+        else state.selectedRecords.delete(String(idx));
+      });
+      renderRecords();
+    });
+    $('btnBulkSanction').addEventListener('click', onBulkSanction);
+    $('btnBulkSanctionClear').addEventListener('click', () => {
+      state.selectedRecords.clear();
+      renderRecords();
+    });
     $('sanctionForm').addEventListener('submit', onSanctionSubmit);
     $('sanctionTargets').addEventListener('input', autoGrowSanction);
     window.addEventListener('resize', autoGrowSanction);
@@ -1316,7 +2187,20 @@
     $('sancReappearOnly').addEventListener('change', renderSanctions);
     $('sancBody').addEventListener('click', onSanctionDeleteClick);
     $('sancBody').addEventListener('click', onSanctionBodyClick);
+    $('sancBody').addEventListener('click', onSanctionExcludeClick);
+    $('sancBody').addEventListener('change', onSanctionBodyChange);
     $('sancBody').addEventListener('keydown', onSanctionBodyKeydown);
+    $('sancHideExcluded').addEventListener('change', renderSanctions);
+    $('sancCheckAll').addEventListener('change', () => {
+      const on = $('sancCheckAll').checked;
+      state.visibleSanctionKeys.forEach((k) => {
+        if (on) state.selectedSanctions.add(k);
+        else state.selectedSanctions.delete(k);
+      });
+      renderSanctions();
+    });
+    $('btnSancBulkDelete').addEventListener('click', onBulkSanctionDelete);
+    $('btnSancBulkExclude').addEventListener('click', onBulkSanctionExclude);
     $('sanctionRounds').addEventListener('click', onSanctionRoundDelete);
 
     $('btnExportFull').addEventListener('click', () => doExport(false, $('btnExportFull')));
@@ -1336,13 +2220,50 @@
 
     $('importFile').addEventListener('change', () => {
       const has = !!($('importFile').files && $('importFile').files.length);
-      $('btnImport').disabled = !has;
-      if (has) $('importResult').innerHTML = '';
+      $('btnImportPreview').disabled = !has;
+      $('btnImport').disabled = true;
+      state.importPreview = null;
+      state.importPreviewFile = null;
+      $('importPreview').innerHTML = '';
+      if (has) {
+        $('importResult').innerHTML = '';
+        onImportPreview();
+      }
     });
+    $('btnImportPreview').addEventListener('click', onImportPreview);
     $('btnImport').addEventListener('click', onImportClick);
+
+    $('btnPrivacy').addEventListener('click', () => setPrivacy(!document.body.classList.contains('privacy-mode')));
+    $('btnNotify').addEventListener('click', onToggleNotify);
+    $('presetSelect').addEventListener('change', applyPreset);
+    $('btnPresetSave').addEventListener('click', saveCurrentPreset);
+    $('btnPresetDelete').addEventListener('click', deleteCurrentPreset);
+
+    $('backupList').addEventListener('click', onBackupListClick);
+    $('btnBackupCreate').addEventListener('click', onBackupCreate);
+    $('importHistory').addEventListener('click', onImportHistoryClick);
+    $('exclusionList').addEventListener('click', onExclusionListClick);
+
+    $('urlInput').addEventListener('input', autoGrowUrl);
+    window.addEventListener('resize', autoGrowUrl);
+    $('urlInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) {
+        ev.preventDefault();
+        $('btnCollect').click();
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && document.body.classList.contains('privacy-mode')) {
+        setPrivacy(false);
+      }
+    });
   }
 
   async function init() {
+    state.notifyEnabled = localGet(NOTIFY_KEY) === '1';
+    updateNotifyButton();
+    renderPresetSelect();
+    autoGrowUrl();
     bindEvents();
     try {
       await loadState();

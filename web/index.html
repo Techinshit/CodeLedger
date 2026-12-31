@@ -37,6 +37,8 @@
     </div>
     <div class="topbar-right">
       <span class="path-chip" id="baseDirChip" title="">데이터 폴더</span>
+      <button type="button" class="btn ghost" id="btnPrivacy" title="화면의 개인정보를 흐리게 가립니다 (Esc로 해제)">화면 숨김</button>
+      <button type="button" class="btn ghost" id="btnNotify" title="제재 대상이 다시 등장하면 브라우저 알림과 소리로 알려줍니다">알림 켜기</button>
       <button type="button" class="btn ghost" id="btnReveal" title="탐색기/Finder에서 exports 폴더 열기">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
         <span>결과 폴더 열기</span>
@@ -50,18 +52,27 @@
 
     <section class="card collect-card" aria-label="게시글 수집">
       <form id="collectForm" novalidate autocomplete="off">
-        <label class="field-label" for="urlInput">게시글 주소</label>
+        <label class="field-label" for="urlInput">게시글 주소 <span class="field-hint">여러 개는 줄바꿈으로 구분해 한 번에 순서대로 수집할 수 있습니다</span></label>
         <div class="url-row">
-          <input id="urlInput" name="url" type="text" class="input url-input"
+          <textarea id="urlInput" name="url" class="input url-input url-textarea" rows="1"
                  placeholder="https://gall.dcinside.com/mgallery/board/view/?id=eft&amp;no=2912795"
-                 spellcheck="false" autocomplete="off">
+                 spellcheck="false" autocomplete="off"></textarea>
           <button type="submit" class="btn primary btn-lg" id="btnCollect">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
             <span id="btnCollectLabel">수집 및 분석</span>
           </button>
         </div>
         <details class="advanced" id="advDetails">
-          <summary>고급 옵션 — 댓글 정렬, 코드 정규식, 엑셀 자동 저장</summary>
+          <summary>고급 옵션 — 댓글 정렬, 코드 정규식, 엑셀 자동 저장, 옵션 프리셋</summary>
+          <div class="preset-row">
+            <label class="adv-field preset-field">옵션 프리셋
+              <select id="presetSelect" class="input">
+                <option value="">저장된 프리셋 없음</option>
+              </select>
+            </label>
+            <button type="button" class="btn ghost small" id="btnPresetSave">현재 옵션 저장</button>
+            <button type="button" class="btn ghost small danger-text" id="btnPresetDelete">선택 프리셋 삭제</button>
+          </div>
           <div class="adv-grid">
             <label class="adv-field">댓글 정렬
               <select id="sortSelect" class="input">
@@ -105,6 +116,7 @@
           <div class="post-gallery" id="postGallery"></div>
           <h2 class="post-title" id="postTitle"></h2>
           <div class="post-meta" id="postMeta"></div>
+          <div class="post-fetch-note hidden" id="postFetchNote"></div>
         </div>
         <div class="post-side">
           <a class="btn ghost small" id="postLink" target="_blank" rel="noopener noreferrer">게시글 열기 ↗</a>
@@ -123,7 +135,9 @@
           <button type="button" class="tab" data-tab="dups" role="tab">중복이력 <span class="tab-count" id="cntDups">0</span></button>
           <button type="button" class="tab" data-tab="codehistory" role="tab">코드별이력 <span class="tab-count" id="cntHistory">0</span></button>
           <button type="button" class="tab" data-tab="sanctions" role="tab">제재이력 <span class="tab-count" id="cntSanctions">0</span></button>
+          <button type="button" class="tab" data-tab="stats" role="tab">통계</button>
           <button type="button" class="tab" data-tab="search" role="tab">과거이력 검색</button>
+          <button type="button" class="tab" data-tab="manage" role="tab">백업·관리 <span class="tab-count" id="cntManage">0</span></button>
         </nav>
 
         <!-- 전체기록 -->
@@ -143,12 +157,15 @@
               <option value="normal">정상만</option>
               <option value="nocode">삭제·코드없음</option>
             </select>
+            <button type="button" class="btn ghost small" id="btnBulkSanction" disabled>선택 댓글 제재 기록</button>
+            <button type="button" class="btn ghost small" id="btnBulkSanctionClear" disabled>선택 해제</button>
             <span class="result-count" id="recCount"></span>
           </div>
           <div class="table-wrap">
             <table class="data-table" id="recTable">
               <thead>
                 <tr>
+                  <th class="col-check"><input type="checkbox" id="recCheckAll" aria-label="현재 표시 댓글 모두 선택"></th>
                   <th class="col-idx">#</th>
                   <th>댓글</th>
                   <th>작성자</th>
@@ -268,12 +285,16 @@
                 <input type="search" id="sancSearch" class="input search-input" placeholder="대상, 닉네임, 메모 검색" autocomplete="off">
               </div>
               <label class="check inline-check"><input type="checkbox" id="sancReappearOnly"><span>현재 재등장한 대상만</span></label>
+              <label class="check inline-check"><input type="checkbox" id="sancHideExcluded"><span>오탐 제외 숨기기</span></label>
+              <button type="button" class="btn ghost small danger-text" id="btnSancBulkDelete" disabled>선택 삭제</button>
+              <button type="button" class="btn ghost small" id="btnSancBulkExclude" disabled>선택 오탐 제외</button>
               <span class="result-count" id="sancCount"></span>
             </div>
             <div class="table-wrap">
               <table class="data-table" id="sancTable">
                 <thead>
                   <tr>
+                    <th class="col-check"><input type="checkbox" id="sancCheckAll" aria-label="현재 표시 제재 대상 모두 선택"></th>
                     <th>구분</th>
                     <th>제재 대상</th>
                     <th>닉네임</th>
@@ -312,9 +333,48 @@
             <p class="section-desc">CodeLedger가 이전에 내보낸 <b>전체기록</b> 엑셀(.xlsx)을 올리면 그 기록들이 과거 이력으로 장부에 추가됩니다. 이미 장부에 있는 기록은 건너뜁니다.</p>
             <div class="import-row">
               <input type="file" id="importFile" accept=".xlsx" class="file-input">
-              <button type="button" class="btn ghost" id="btnImport" disabled>장부에 가져오기</button>
+              <button type="button" class="btn ghost" id="btnImportPreview" disabled>미리보기</button>
+              <button type="button" class="btn primary" id="btnImport" disabled>장부에 가져오기</button>
             </div>
+            <p class="section-desc import-hint">먼저 <b>미리보기</b>로 추가될 기록과 건너뜀 기록을 확인한 뒤 가져오세요. 가져오기 전에는 자동 백업이 만들어지며, 잘못 가져온 경우 [백업·관리] 탭에서 최근 가져오기를 되돌릴 수 있습니다.</p>
             <div id="importResult" class="import-result"></div>
+            <div id="importPreview" class="import-preview"></div>
+          </div>
+        </div>
+
+        <!-- 통계 -->
+        <div class="tab-panel hidden" id="panel-stats" role="tabpanel">
+          <div id="statsContent" class="stats-content"></div>
+        </div>
+
+        <!-- 백업·관리 -->
+        <div class="tab-panel hidden" id="panel-manage" role="tabpanel">
+          <div class="search-section">
+            <h3 class="section-title">데이터 백업</h3>
+            <p class="section-desc">장부나 스냅샷을 저장하기 전마다 <code>data/backups</code> 폴더에 자동 백업이 만들어지며, 종류별로 최근 30개까지 보관합니다. 복원 직전의 현재 파일도 자동으로 백업됩니다.</p>
+            <div class="inline-actions">
+              <button type="button" class="btn ghost small" id="btnBackupCreate">지금 백업 만들기</button>
+              <span class="muted small">백업에는 작성자 식별자·댓글 내용 등 개인정보가 들어 있으므로 외부에 공유하지 마세요.</span>
+            </div>
+            <div id="backupList" class="manage-list"></div>
+          </div>
+          <div class="search-section">
+            <h3 class="section-title">가져오기 이력 · 되돌리기</h3>
+            <p class="section-desc">최근 가져오기(import)를 되돌리면 그때 추가된 기록만 제거하고, 이후 수집·편집한 기록은 유지합니다.</p>
+            <div id="importHistory" class="manage-list"></div>
+          </div>
+          <div class="search-section">
+            <h3 class="section-title">오탐 제외(화이트리스트)</h3>
+            <p class="section-desc">과거 이력 중복이나 제재 이력에서 오탐으로 확인한 댓글·대상을 제외하면 중복/재등장 판정에서 빠집니다. 전체기록·제재이력 탭의 <b>오탐 제외</b> 버튼으로도 추가할 수 있습니다.</p>
+            <div id="exclusionList" class="manage-list"></div>
+          </div>
+          <div class="search-section">
+            <h3 class="section-title">개인정보 · 백업 주의사항</h3>
+            <div class="caution-box">
+              <p><b>개인정보 보관:</b> <code>data/</code>, <code>data/backups/</code>, <code>exports/</code>에는 댓글 내용, 닉네임, 식별코드, 일부 IP가 저장됩니다. 필요한 기간만 보관하고 외부 공유·클라우드 동기화 폴더 업로드에 주의하세요.</p>
+              <p><b>백업/복원:</b> 복원은 현재 데이터를 덮어씁니다. 복원 전 자동 백업이 만들어지므로 필요하면 다시 되돌릴 수 있습니다.</p>
+              <p><b>배포 파일 검증:</b> 공식 릴리스의 <code>SHA256SUMS.txt</code>와 GitHub Actions 빌드 출처를 확인하세요. Windows에서 SmartScreen 경고가 나오면 서명되지 않은 개인 배포 빌드이므로 파일 출처와 체크섬을 먼저 확인한 뒤 실행하세요.</p>
+            </div>
           </div>
         </div>
       </section>
@@ -336,7 +396,7 @@
   </main>
 
   <footer class="footer">
-    <span>모든 데이터는 프로그램 폴더의 <code>data/</code> 와 <code>exports/</code> 에만 저장됩니다. 두 폴더를 삭제하면 수집·분석 정보가 모두 초기화됩니다.</span>
+    <span>모든 데이터는 프로그램 폴더의 <code>data/</code>(및 <code>data/backups/</code>)와 <code>exports/</code> 에만 저장됩니다. 두 폴더를 삭제하면 수집·분석 정보가 모두 초기화됩니다.</span>
     <span class="footer-version" id="footerVersion"></span>
   </footer>
 </div>

@@ -558,6 +558,16 @@ func buildSanctionSummaries(l *Ledger, snap *Snapshot) ([]SanctionSummary, map[s
 			}
 		}
 	}
+	// Mark user-confirmed false positives (오탐 제외). Excluded targets stay in
+	// the list so the decision can be reviewed/undone, but are never flagged
+	// as reappeared.
+	exclMemos := sanctionExclusionMap(l)
+	for k, sum := range byKey {
+		if memo, ok := exclMemos[k]; ok {
+			sum.Excluded = true
+			sum.ExclusionMemo = memo
+		}
+	}
 	if snap != nil && len(byKey) > 0 {
 		codeRefs := map[string][]string{}
 		idRefs := map[string][]string{}
@@ -581,6 +591,9 @@ func buildSanctionSummaries(l *Ledger, snap *Snapshot) ([]SanctionSummary, map[s
 			}
 		}
 		for _, sum := range byKey {
+			if sum.Excluded {
+				continue
+			}
 			switch sum.TargetKind {
 			case SanctionTargetCode:
 				if refs := codeRefs[sum.TargetKey]; len(refs) > 0 {
@@ -603,6 +616,9 @@ func buildSanctionSummaries(l *Ledger, snap *Snapshot) ([]SanctionSummary, map[s
 		a, b := out[i], out[j]
 		if a.Reappeared != b.Reappeared {
 			return a.Reappeared
+		}
+		if a.Excluded != b.Excluded {
+			return !a.Excluded
 		}
 		if a.Count != b.Count {
 			return a.Count > b.Count

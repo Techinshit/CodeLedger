@@ -43,20 +43,61 @@ const (
 // ---------------------------------------------------------------------------
 
 type guiState struct {
-	Version     string          `json:"version"`
-	BaseDir     string          `json:"base_dir"`
-	DataDir     string          `json:"data_dir"`
-	ExportsDir  string          `json:"exports_dir"`
-	HasSnapshot bool            `json:"has_snapshot"`
-	HasLedger   bool            `json:"has_ledger"`
-	Analysis    *guiAnalysis    `json:"analysis,omitempty"`
-	Ledger      guiLedgerStats  `json:"ledger"`
-	Sanctions   *guiSanctions   `json:"sanctions"`
-	Exports     []guiExportFile `json:"exports"`
-	Job         *guiJobView     `json:"job,omitempty"`
-	LastURL     string          `json:"last_url,omitempty"`
-	DefaultURL  string          `json:"default_url,omitempty"`
-	Warning     string          `json:"warning,omitempty"`
+	Version     string            `json:"version"`
+	Commit      string            `json:"commit,omitempty"`
+	BuildDate   string            `json:"build_date,omitempty"`
+	BaseDir     string            `json:"base_dir"`
+	DataDir     string            `json:"data_dir"`
+	ExportsDir  string            `json:"exports_dir"`
+	HasSnapshot bool              `json:"has_snapshot"`
+	HasLedger   bool              `json:"has_ledger"`
+	Analysis    *guiAnalysis      `json:"analysis,omitempty"`
+	Ledger      guiLedgerStats    `json:"ledger"`
+	Sanctions   *guiSanctions     `json:"sanctions"`
+	Exports     []guiExportFile   `json:"exports"`
+	Backups     []guiBackupFile   `json:"backups"`
+	Imports     []guiImportRecord `json:"imports"`
+	Exclusions  []guiExclusion    `json:"exclusions"`
+	Stats       guiStats          `json:"stats"`
+	Job         *guiJobView       `json:"job,omitempty"`
+	LastURL     string            `json:"last_url,omitempty"`
+	DefaultURL  string            `json:"default_url,omitempty"`
+	Warning     string            `json:"warning,omitempty"`
+}
+
+// guiBackupFile is one auto/manual backup under data/backups/.
+type guiBackupFile struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"` // "ledger" | "snapshot"
+	Size    int64  `json:"size"`
+	ModTime string `json:"mod_time"`
+}
+
+// guiExclusion is a user-confirmed false-positive whitelist entry.
+type guiExclusion struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"` // "history" | "sanction"
+	GalleryID  string `json:"gallery_id,omitempty"`
+	PostNo     string `json:"post_no,omitempty"`
+	CommentNo  string `json:"comment_no,omitempty"`
+	TargetKind string `json:"target_kind,omitempty"`
+	TargetKey  string `json:"target_key,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Memo       string `json:"memo,omitempty"`
+	CreatedAt  string `json:"created_at,omitempty"`
+}
+
+// guiImportRecord is one import history entry (used for the GUI history list
+// and undo).
+type guiImportRecord struct {
+	ID         string   `json:"id"`
+	At         string   `json:"at"`
+	Files      []string `json:"files"`
+	RowsRead   int      `json:"rows_read"`
+	Added      int      `json:"added"`
+	Skipped    int      `json:"skipped"`
+	BackupName string   `json:"backup_name,omitempty"`
+	Undoable   bool     `json:"undoable"`
 }
 
 type guiSanctionHit struct {
@@ -80,18 +121,20 @@ type guiSanctionEntry struct {
 }
 
 type guiSanctionTarget struct {
-	TargetKind  string             `json:"target_kind"`
-	TargetKey   string             `json:"target_key"`
-	Target      string             `json:"target"`
-	Nickname    string             `json:"nickname,omitempty"`
-	Count       int                `json:"count"`
-	FirstAt     string             `json:"first_at,omitempty"`
-	LastAt      string             `json:"last_at,omitempty"`
-	LastNote    string             `json:"last_note,omitempty"`
-	RoundIDs    []string           `json:"round_ids"`
-	Reappeared  bool               `json:"reappeared"`
-	CurrentRefs []string           `json:"current_refs"`
-	Entries     []guiSanctionEntry `json:"entries"`
+	TargetKind    string             `json:"target_kind"`
+	TargetKey     string             `json:"target_key"`
+	Target        string             `json:"target"`
+	Nickname      string             `json:"nickname,omitempty"`
+	Count         int                `json:"count"`
+	FirstAt       string             `json:"first_at,omitempty"`
+	LastAt        string             `json:"last_at,omitempty"`
+	LastNote      string             `json:"last_note,omitempty"`
+	RoundIDs      []string           `json:"round_ids"`
+	Reappeared    bool               `json:"reappeared"`
+	CurrentRefs   []string           `json:"current_refs"`
+	Excluded      bool               `json:"excluded"`
+	ExclusionMemo string             `json:"exclusion_memo,omitempty"`
+	Entries       []guiSanctionEntry `json:"entries"`
 }
 
 type guiSanctionRound struct {
@@ -146,32 +189,36 @@ type guiPost struct {
 	CollectedAt  string `json:"collected_at"`
 	TotalCnt     int    `json:"total_cnt"`
 	AdCount      int    `json:"ad_count"`
+	FetchedPages int    `json:"fetched_pages"`
+	FetchNote    string `json:"fetch_note,omitempty"`
 }
 
 type guiSummary struct {
-	TotalComments          int `json:"total_comments"`
-	TopLevel               int `json:"top_level"`
-	Replies                int `json:"replies"`
-	Deleted                int `json:"deleted"`
-	NoCode                 int `json:"no_code"`
-	Ads                    int `json:"ads"`
-	CodeComments           int `json:"code_comments"`
-	CodeOccurrences        int `json:"code_occurrences"`
-	UniqueCodes            int `json:"unique_codes"`
-	Normal                 int `json:"normal"`
-	DupCurrent             int `json:"dup_current"`
-	DupHistory             int `json:"dup_history"`
-	DupBoth                int `json:"dup_both"`
-	JudgeMulti             int `json:"judge_multi"`
-	MultiCode              int `json:"multi_code"`
-	MultiSubmitIdentifiers int `json:"multi_submit_identifiers"`
-	Identifiers            int `json:"identifiers"`
-	DupRows                int `json:"dup_rows"`
-	DuplicateCodes         int `json:"duplicate_codes"`
-	SanctionTargets        int `json:"sanction_targets"`
-	SanctionCodeTargets    int `json:"sanction_code_targets"`
-	SanctionIDTargets      int `json:"sanction_identifier_targets"`
-	SanctionHitComments    int `json:"sanction_hit_comments"`
+	TotalComments           int `json:"total_comments"`
+	TopLevel                int `json:"top_level"`
+	Replies                 int `json:"replies"`
+	Deleted                 int `json:"deleted"`
+	NoCode                  int `json:"no_code"`
+	Ads                     int `json:"ads"`
+	CodeComments            int `json:"code_comments"`
+	CodeOccurrences         int `json:"code_occurrences"`
+	UniqueCodes             int `json:"unique_codes"`
+	Normal                  int `json:"normal"`
+	DupCurrent              int `json:"dup_current"`
+	DupHistory              int `json:"dup_history"`
+	DupBoth                 int `json:"dup_both"`
+	JudgeMulti              int `json:"judge_multi"`
+	MultiCode               int `json:"multi_code"`
+	MultiSubmitIdentifiers  int `json:"multi_submit_identifiers"`
+	Identifiers             int `json:"identifiers"`
+	DupRows                 int `json:"dup_rows"`
+	DuplicateCodes          int `json:"duplicate_codes"`
+	SanctionTargets         int `json:"sanction_targets"`
+	SanctionCodeTargets     int `json:"sanction_code_targets"`
+	SanctionIDTargets       int `json:"sanction_identifier_targets"`
+	SanctionHitComments     int `json:"sanction_hit_comments"`
+	HistoryExcluded         int `json:"history_excluded"`
+	SanctionExcludedTargets int `json:"sanction_excluded_targets"`
 }
 
 type guiItem struct {
@@ -198,6 +245,8 @@ type guiItem struct {
 	CurrentMatchNos []string         `json:"current_match_nos"`
 	HistoryMatches  []guiMatch       `json:"history_matches"`
 	SanctionHits    []guiSanctionHit `json:"sanction_hits"`
+	HistoryExcluded bool             `json:"history_excluded"`
+	ExclusionMemo   string           `json:"exclusion_memo,omitempty"`
 }
 
 type guiMatch struct {
@@ -300,6 +349,10 @@ type guiJobView struct {
 	Message     string       `json:"message"`
 	Logs        []string     `json:"logs"`
 	URL         string       `json:"url"`
+	URLIndex    int          `json:"url_index"`
+	URLTotal    int          `json:"url_total"`
+	Failed      int          `json:"failed"`
+	Reappeared  []string     `json:"reappeared,omitempty"`
 	StartedAt   string       `json:"started_at"`
 	FinishedAt  string       `json:"finished_at,omitempty"`
 	FullPath    string       `json:"full_path,omitempty"`
@@ -388,18 +441,20 @@ func buildGUISanctions(ledger *Ledger, snap *Snapshot) *guiSanctions {
 	for _, t := range targets {
 		targetIdx[sanctionHitKey(t.TargetKind, t.TargetKey)] = len(out.Targets)
 		out.Targets = append(out.Targets, guiSanctionTarget{
-			TargetKind:  t.TargetKind,
-			TargetKey:   t.TargetKey,
-			Target:      t.Target,
-			Nickname:    t.Nickname,
-			Count:       t.Count,
-			FirstAt:     fmtTime(t.FirstAt),
-			LastAt:      fmtTime(t.LastAt),
-			LastNote:    t.LastNote,
-			RoundIDs:    nonNilStrings(t.RoundIDs),
-			Reappeared:  t.Reappeared,
-			CurrentRefs: nonNilStrings(t.CurrentRefs),
-			Entries:     []guiSanctionEntry{},
+			TargetKind:    t.TargetKind,
+			TargetKey:     t.TargetKey,
+			Target:        t.Target,
+			Nickname:      t.Nickname,
+			Count:         t.Count,
+			FirstAt:       fmtTime(t.FirstAt),
+			LastAt:        fmtTime(t.LastAt),
+			LastNote:      t.LastNote,
+			RoundIDs:      nonNilStrings(t.RoundIDs),
+			Reappeared:    t.Reappeared,
+			CurrentRefs:   nonNilStrings(t.CurrentRefs),
+			Excluded:      t.Excluded,
+			ExclusionMemo: t.ExclusionMemo,
+			Entries:       []guiSanctionEntry{},
 		})
 	}
 	entries := append([]Sanction(nil), ledger.Sanctions...)
@@ -480,31 +535,35 @@ func buildGUIAnalysis(an *Analysis) *guiAnalysis {
 			CollectedAt:  fmtTime(p.CollectedAt),
 			TotalCnt:     p.TotalCnt,
 			AdCount:      p.AdCount,
+			FetchedPages: p.FetchedPages,
+			FetchNote:    p.FetchNote,
 		},
 		Summary: guiSummary{
-			TotalComments:          s.TotalComments,
-			TopLevel:               s.TopLevel,
-			Replies:                s.Replies,
-			Deleted:                s.Deleted,
-			NoCode:                 s.NoCode,
-			Ads:                    s.Ads,
-			CodeComments:           s.CodeComments,
-			CodeOccurrences:        s.CodeOccurrences,
-			UniqueCodes:            s.UniqueCodes,
-			Normal:                 s.Normal,
-			DupCurrent:             s.DupCurrent,
-			DupHistory:             s.DupHistory,
-			DupBoth:                s.DupBoth,
-			JudgeMulti:             s.JudgeMulti,
-			MultiCode:              s.MultiCode,
-			MultiSubmitIdentifiers: s.MultiSubmitIdentifiers,
-			Identifiers:            s.Identifiers,
-			DupRows:                an.DuplicateRowCount(),
-			DuplicateCodes:         len(an.DuplicateCodes),
-			SanctionTargets:        s.SanctionTargets,
-			SanctionCodeTargets:    s.SanctionCodeTargets,
-			SanctionIDTargets:      s.SanctionIDTargets,
-			SanctionHitComments:    s.SanctionHitComments,
+			TotalComments:           s.TotalComments,
+			TopLevel:                s.TopLevel,
+			Replies:                 s.Replies,
+			Deleted:                 s.Deleted,
+			NoCode:                  s.NoCode,
+			Ads:                     s.Ads,
+			CodeComments:            s.CodeComments,
+			CodeOccurrences:         s.CodeOccurrences,
+			UniqueCodes:             s.UniqueCodes,
+			Normal:                  s.Normal,
+			DupCurrent:              s.DupCurrent,
+			DupHistory:              s.DupHistory,
+			DupBoth:                 s.DupBoth,
+			JudgeMulti:              s.JudgeMulti,
+			MultiCode:               s.MultiCode,
+			MultiSubmitIdentifiers:  s.MultiSubmitIdentifiers,
+			Identifiers:             s.Identifiers,
+			DupRows:                 an.DuplicateRowCount(),
+			DuplicateCodes:          len(an.DuplicateCodes),
+			SanctionTargets:         s.SanctionTargets,
+			SanctionCodeTargets:     s.SanctionCodeTargets,
+			SanctionIDTargets:       s.SanctionIDTargets,
+			SanctionHitComments:     s.SanctionHitComments,
+			HistoryExcluded:         s.HistoryExcluded,
+			SanctionExcludedTargets: s.SanctionExcludedTargets,
 		},
 		Items:      make([]guiItem, 0, len(an.Items)),
 		Groups:     make([]guiGroup, 0, len(an.Groups)),
@@ -539,6 +598,8 @@ func buildGUIAnalysis(an *Analysis) *guiAnalysis {
 			CurrentMatchNos: nonNilStrings(it.CurrentMatchNos),
 			HistoryMatches:  make([]guiMatch, 0, len(it.HistoryMatches)),
 			SanctionHits:    guiSanctionHitsFrom(it.SanctionHits),
+			HistoryExcluded: it.HistoryExcluded,
+			ExclusionMemo:   it.ExclusionMemo,
 		}
 		for _, hm := range it.HistoryMatches {
 			gi.HistoryMatches = append(gi.HistoryMatches, guiMatch{
@@ -657,6 +718,71 @@ func buildGUIHistory(ledger *Ledger) (guiLedgerStats, []guiCodeHistory) {
 	return stats, out
 }
 
+func buildGUIBackups(dataDir string) []guiBackupFile {
+	files := listBackupFiles(dataDir)
+	out := make([]guiBackupFile, 0, len(files))
+	for _, f := range files {
+		out = append(out, guiBackupFile{
+			Name:    f.Name,
+			Kind:    f.Kind,
+			Size:    f.Size,
+			ModTime: fmtTime(f.ModTime),
+		})
+	}
+	return out
+}
+
+func buildGUIExclusions(ledger *Ledger) []guiExclusion {
+	out := make([]guiExclusion, 0)
+	if ledger == nil {
+		return out
+	}
+	for i := len(ledger.Exclusions) - 1; i >= 0; i-- {
+		e := ledger.Exclusions[i]
+		g := guiExclusion{
+			ID:         e.ID,
+			Kind:       e.Kind,
+			GalleryID:  e.GalleryID,
+			PostNo:     e.PostNo,
+			CommentNo:  e.CommentNo,
+			TargetKind: e.TargetKind,
+			TargetKey:  e.TargetKey,
+			Memo:       e.Memo,
+			CreatedAt:  fmtTime(e.CreatedAt),
+		}
+		if e.Kind == ExclusionHistory {
+			g.Target = fmt.Sprintf("%s/%s 댓글 #%s", e.GalleryID, e.PostNo, e.CommentNo)
+		} else if e.TargetKind == SanctionTargetCode {
+			g.Target = e.TargetKey
+		} else {
+			g.Target = IdentifierValue(e.TargetKey)
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+func buildGUIImports(ledger *Ledger) []guiImportRecord {
+	out := make([]guiImportRecord, 0)
+	if ledger == nil {
+		return out
+	}
+	for i := len(ledger.Imports) - 1; i >= 0; i-- {
+		r := ledger.Imports[i]
+		out = append(out, guiImportRecord{
+			ID:         r.ID,
+			At:         fmtTime(r.At),
+			Files:      nonNilStrings(r.Files),
+			RowsRead:   r.RowsRead,
+			Added:      r.Added,
+			Skipped:    r.Skipped,
+			BackupName: r.BackupName,
+			Undoable:   len(r.AddedKeys) > 0,
+		})
+	}
+	return out
+}
+
 func listExports(exportsDir string) []guiExportFile {
 	out := []guiExportFile{}
 	entries, err := os.ReadDir(exportsDir)
@@ -721,6 +847,10 @@ type collectJob struct {
 	message    string
 	logs       []string
 	url        string
+	urlIndex   int
+	urlTotal   int
+	failed     int
+	reappeared []string
 	startedAt  time.Time
 	finishedAt time.Time
 	added      int
@@ -743,6 +873,10 @@ func (j *collectJob) view() guiJobView {
 		Message:     j.message,
 		Logs:        append([]string{}, j.logs...),
 		URL:         j.url,
+		URLIndex:    j.urlIndex,
+		URLTotal:    j.urlTotal,
+		Failed:      j.failed,
+		Reappeared:  nonNilStrings(j.reappeared),
 		StartedAt:   fmtTime(j.startedAt),
 		FinishedAt:  fmtTime(j.finishedAt),
 		Added:       j.added,
@@ -834,6 +968,14 @@ func (s *guiServer) handler() http.Handler {
 	mux.HandleFunc("/api/sanction/update", s.handleSanctionUpdate)
 	mux.HandleFunc("/api/sanction/delete", s.handleSanctionDelete)
 	mux.HandleFunc("/api/import", s.handleImport)
+	mux.HandleFunc("/api/import/preview", s.handleImportPreview)
+	mux.HandleFunc("/api/import/undo", s.handleImportUndo)
+	mux.HandleFunc("/api/backup/list", s.handleBackupList)
+	mux.HandleFunc("/api/backup/create", s.handleBackupCreate)
+	mux.HandleFunc("/api/backup/restore", s.handleBackupRestore)
+	mux.HandleFunc("/api/exclusion/add", s.handleExclusionAdd)
+	mux.HandleFunc("/api/exclusion/delete", s.handleExclusionDelete)
+	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/download", s.handleDownload)
 	mux.HandleFunc("/api/reveal", s.handleReveal)
 	mux.HandleFunc("/api/quit", s.handleQuit)
@@ -894,7 +1036,9 @@ func decodeJSONBody(r *http.Request, v any) error {
 // ---- /api/ping -------------------------------------------------------------
 
 func (s *guiServer) handlePing(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"app": "codeledger", "version": appVersion})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"app": "codeledger", "version": appVersion, "commit": appCommit, "build_date": appBuildDate,
+	})
 }
 
 // ---- /api/state ------------------------------------------------------------
@@ -903,6 +1047,8 @@ func (s *guiServer) buildState() (*guiState, error) {
 	dirs := s.dirs
 	st := &guiState{
 		Version:    appVersion,
+		Commit:     appCommit,
+		BuildDate:  appBuildDate,
 		BaseDir:    dirs.Base,
 		DataDir:    dirs.Data,
 		ExportsDir: dirs.Exports,
@@ -930,6 +1076,10 @@ func (s *guiServer) buildState() (*guiState, error) {
 	}
 	st.Sanctions = buildGUISanctions(ledger, snap)
 	st.Exports = listExports(dirs.Exports)
+	st.Backups = buildGUIBackups(dirs.Data)
+	st.Imports = buildGUIImports(ledger)
+	st.Exclusions = buildGUIExclusions(ledger)
+	st.Stats = buildGUIStats(ledger, time.Now())
 	s.mu.Lock()
 	if s.job != nil {
 		v := s.job.view()
@@ -979,10 +1129,11 @@ func (s *guiServer) handleJob(w http.ResponseWriter, r *http.Request) {
 // ---- /api/collect ----------------------------------------------------------
 
 type guiCollectRequest struct {
-	URL       string `json:"url"`
-	Sort      string `json:"sort"`
-	CodeRegex string `json:"code_regex"`
-	NoExport  bool   `json:"no_export"`
+	URL       string   `json:"url"`
+	URLs      []string `json:"urls"`
+	Sort      string   `json:"sort"`
+	CodeRegex string   `json:"code_regex"`
+	NoExport  bool     `json:"no_export"`
 }
 
 func (s *guiServer) handleCollect(w http.ResponseWriter, r *http.Request) {
@@ -995,9 +1146,14 @@ func (s *guiServer) handleCollect(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	req.URL = strings.TrimSpace(req.URL)
-	if req.URL == "" {
+	inputs := append([]string{req.URL}, req.URLs...)
+	urls := splitCollectURLs(inputs...)
+	if len(urls) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "게시글 주소를 입력하세요")
+		return
+	}
+	if len(urls) > maxCollectURLs {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("한 번에 최대 %d개 URL까지만 수집할 수 있습니다", maxCollectURLs))
 		return
 	}
 	sortOrder, err := validateSortOrder(req.Sort)
@@ -1019,8 +1175,10 @@ func (s *guiServer) handleCollect(w http.ResponseWriter, r *http.Request) {
 	job := &collectJob{
 		id:        strconv.FormatInt(time.Now().UnixNano(), 36),
 		running:   true,
-		total:     4,
-		url:       req.URL,
+		total:     4 * len(urls),
+		url:       urls[0],
+		urlIndex:  1,
+		urlTotal:  len(urls),
 		startedAt: time.Now(),
 	}
 	s.job = job
@@ -1028,11 +1186,17 @@ func (s *guiServer) handleCollect(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	opts := collectOpts{sortOrder: sortOrder, codeRegex: req.CodeRegex, noExport: req.NoExport}
-	go s.runCollectJob(job, req.URL, opts)
+	go s.runCollectJob(job, urls, opts)
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": view})
 }
 
-func (s *guiServer) runCollectJob(job *collectJob, rawURL string, opts collectOpts) {
+func (s *guiServer) runCollectJob(job *collectJob, urls []string, opts collectOpts) {
+	totalURLs := len(urls)
+	var lastRes *collectResult
+	failed := 0
+	var failedMsgs []string
+	var reappeared []string
+	seenReapp := map[string]bool{}
 	hooks := &collectHooks{
 		Step: func(stage, total int, title string) {
 			s.updateJob(job, func(j *collectJob) {
@@ -1049,32 +1213,84 @@ func (s *guiServer) runCollectJob(job *collectJob, rawURL string, opts collectOp
 				j.logs = append(j.logs, line)
 			})
 		},
+		ItemStart: func(index, total int, u string) {
+			s.updateJob(job, func(j *collectJob) {
+				j.url = u
+				j.urlIndex = index
+				j.urlTotal = total
+				if total > 1 {
+					j.logs = append(j.logs, fmt.Sprintf("── URL %d/%d: %s", index, total, u))
+				}
+			})
+		},
+		ItemDone: func(index int, u string, res *collectResult, err error) {
+			if err != nil {
+				failed++
+				failedMsgs = append(failedMsgs, fmt.Sprintf("%s: %v", u, err))
+				s.updateJob(job, func(j *collectJob) {
+					j.failed = failed
+					j.logs = append(j.logs, fmt.Sprintf("실패: %s — %v", u, err))
+				})
+				return
+			}
+			lastRes = res
+			if an := res.Analysis; an != nil {
+				for _, st := range an.SanctionTargets {
+					if !st.Reappeared {
+						continue
+					}
+					label := st.Target
+					if label == "" {
+						label = st.TargetKey
+					}
+					if st.TargetKind == SanctionTargetIdentifier {
+						label = "식별자 " + label
+					} else {
+						label = "코드 " + label
+					}
+					if !seenReapp[label] {
+						seenReapp[label] = true
+						reappeared = append(reappeared, label)
+					}
+				}
+			}
+		},
 	}
-	res, err := executeCollect(s.base, rawURL, opts, hooks)
+	_ = executeCollectQueue(s.base, urls, opts, hooks)
 	s.updateJob(job, func(j *collectJob) {
 		j.running = false
 		j.done = true
 		j.finishedAt = time.Now()
-		if err != nil {
-			j.errMsg = err.Error()
+		j.failed = failed
+		j.reappeared = reappeared
+		if lastRes == nil {
+			if len(failedMsgs) > 0 {
+				j.errMsg = strings.Join(failedMsgs, " / ")
+			} else {
+				j.errMsg = "수집 결과가 없습니다"
+			}
 			return
 		}
-		j.stage = 4
-		j.added = res.Added
-		j.refreshed = res.Refreshed
-		j.ledgerCnt = res.LedgerCount
-		j.fullPath = res.FullPath
-		j.dupPath = res.DupPath
+		j.stage = j.total
+		j.added = lastRes.Added
+		j.refreshed = lastRes.Refreshed
+		j.ledgerCnt = lastRes.LedgerCount
+		j.fullPath = lastRes.FullPath
+		j.dupPath = lastRes.DupPath
 		j.stageTitle = "완료"
-		j.wipe = res.Wipe
-		if an := res.Analysis; an != nil {
-			msg := fmt.Sprintf("댓글 %d건 · 고유 코드 %d개 · 중복 %d건 · 장부 신규 %d건 / 갱신 %d건 (누적 %d건)",
-				an.Summary.TotalComments, an.Summary.UniqueCodes, an.DuplicateRowCount(), res.Added, res.Refreshed, res.LedgerCount)
-			if res.Wipe != nil {
-				msg += fmt.Sprintf(" · 댓글 전체 삭제 감지: 코드 %d개 · 식별자 %d명을 제재 이력에 기록", res.Wipe.CodeCount, res.Wipe.IdentifierCount)
+		j.wipe = lastRes.Wipe
+		msg := ""
+		if an := lastRes.Analysis; an != nil {
+			msg = fmt.Sprintf("댓글 %d건 · 고유 코드 %d개 · 중복 %d건 · 장부 신규 %d건 / 갱신 %d건 (누적 %d건)",
+				an.Summary.TotalComments, an.Summary.UniqueCodes, an.DuplicateRowCount(), lastRes.Added, lastRes.Refreshed, lastRes.LedgerCount)
+			if lastRes.Wipe != nil {
+				msg += fmt.Sprintf(" · 댓글 전체 삭제 감지: 코드 %d개 · 식별자 %d명을 제재 이력에 기록", lastRes.Wipe.CodeCount, lastRes.Wipe.IdentifierCount)
 			}
-			j.message = msg
 		}
+		if totalURLs > 1 {
+			msg = fmt.Sprintf("%d/%d개 게시글 완료(실패 %d) — 마지막 글: %s", totalURLs-failed, totalURLs, failed, msg)
+		}
+		j.message = msg
 	})
 }
 
@@ -1291,7 +1507,7 @@ func (s *guiServer) applySanctionAdd(kind, targetsText string, items []guiSancti
 	}
 	var targets []sanctionTarget
 	invalid := 0
-	const maxTargets = 200
+	const maxTargets = 1000
 	if strings.TrimSpace(targetsText) != "" {
 		switch kind {
 		case SanctionTargetCode:
@@ -1393,12 +1609,21 @@ func (s *guiServer) applySanctionAdd(kind, targetsText string, items []guiSancti
 	}, http.StatusOK, ""
 }
 
-type guiSanctionDeleteRequest struct {
+type guiSanctionDeleteItem struct {
 	ID         string `json:"id"`
 	RoundID    string `json:"round_id"`
 	TargetKind string `json:"target_kind"`
 	TargetKey  string `json:"target_key"`
 	Target     string `json:"target"`
+}
+
+type guiSanctionDeleteRequest struct {
+	ID         string                  `json:"id"`
+	RoundID    string                  `json:"round_id"`
+	TargetKind string                  `json:"target_kind"`
+	TargetKey  string                  `json:"target_key"`
+	Target     string                  `json:"target"`
+	Items      []guiSanctionDeleteItem `json:"items"`
 }
 
 func (s *guiServer) handleSanctionDelete(w http.ResponseWriter, r *http.Request) {
@@ -1416,7 +1641,7 @@ func (s *guiServer) handleSanctionDelete(w http.ResponseWriter, r *http.Request)
 	req.TargetKind = strings.ToLower(strings.TrimSpace(req.TargetKind))
 	req.TargetKey = strings.TrimSpace(req.TargetKey)
 	req.Target = strings.TrimSpace(req.Target)
-	if req.ID == "" && req.RoundID == "" && req.TargetKey == "" && req.Target == "" {
+	if req.ID == "" && req.RoundID == "" && req.TargetKey == "" && req.Target == "" && len(req.Items) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "삭제할 제재 기록을 지정하세요")
 		return
 	}
@@ -1434,41 +1659,48 @@ func (s *guiServer) handleSanctionDelete(w http.ResponseWriter, r *http.Request)
 }
 
 // applySanctionDelete removes sanctions by entry id, round id, or target. The
-// caller must hold s.mu.
+// caller must hold s.mu. Bulk deletion is supported through Items.
 func (s *guiServer) applySanctionDelete(req guiSanctionDeleteRequest, now time.Time) (map[string]any, int, string) {
 	ledger, err := loadLedger(s.dirs.ledgerPath())
 	if err != nil {
 		return nil, http.StatusInternalServerError, err.Error()
 	}
-	var removed int
-	switch {
-	case req.ID != "":
-		removed = deleteSanctions(ledger, req.ID, "", "", "", now)
-	case req.RoundID != "":
-		removed = deleteSanctions(ledger, "", req.RoundID, "", "", now)
-		// Deleting a detected wipe round also removes its round metadata even
-		// if every entry of that round had already been deleted individually.
-		if removed == 0 {
+	snap, _ := loadSnapshot(s.dirs.snapshotPath())
+	deleted := 0
+	prunedRounds := 0
+
+	process := func(r guiSanctionDeleteRequest) (int, int, int, string) {
+		id := strings.TrimSpace(r.ID)
+		roundID := strings.TrimSpace(r.RoundID)
+		kind := strings.ToLower(strings.TrimSpace(r.TargetKind))
+		key := strings.TrimSpace(r.TargetKey)
+		target := strings.TrimSpace(r.Target)
+		if id == "" && roundID == "" && key == "" && target == "" {
+			return 0, 0, http.StatusBadRequest, "삭제할 제재 기록을 지정하세요"
+		}
+		if id != "" {
+			return deleteSanctions(ledger, id, "", "", "", now), 0, http.StatusOK, ""
+		}
+		if roundID != "" {
+			n := deleteSanctions(ledger, "", roundID, "", "", now)
+			if n > 0 {
+				return n, 0, http.StatusOK, ""
+			}
 			kept := make([]SanctionRound, 0, len(ledger.Rounds))
-			for _, r := range ledger.Rounds {
-				if r.ID != req.RoundID {
-					kept = append(kept, r)
+			for _, rnd := range ledger.Rounds {
+				if rnd.ID != roundID {
+					kept = append(kept, rnd)
 				}
 			}
 			if len(kept) != len(ledger.Rounds) {
 				ledger.Rounds = kept
 				ledger.UpdatedAt = now
-				if err := saveLedger(s.dirs.ledgerPath(), ledger); err != nil {
-					return nil, http.StatusInternalServerError, err.Error()
-				}
-				return map[string]any{"removed": 0, "message": "자동 감지 회차를 삭제했습니다"}, http.StatusOK, ""
+				return 0, 1, http.StatusOK, ""
 			}
+			return 0, 0, http.StatusOK, ""
 		}
-	default:
-		kind := req.TargetKind
-		key := req.TargetKey
 		if kind != SanctionTargetCode && kind != SanctionTargetIdentifier {
-			if code := extractCodeFromInput(req.Target); code != "" && key == "" {
+			if code := extractCodeFromInput(target); code != "" && key == "" {
 				kind = SanctionTargetCode
 				key = codeKey(code)
 			} else {
@@ -1476,33 +1708,62 @@ func (s *guiServer) applySanctionDelete(req guiSanctionDeleteRequest, now time.T
 			}
 		}
 		if key == "" && kind != "" {
+			n := 0
 			if kind == SanctionTargetCode {
-				for _, t := range codeTargetsFromText(req.Target) {
-					removed += deleteSanctions(ledger, "", "", t.Kind, t.Key, now)
+				for _, t := range codeTargetsFromText(target) {
+					n += deleteSanctions(ledger, "", "", t.Kind, t.Key, now)
 				}
 			} else {
-				snap, _ := loadSnapshot(s.dirs.snapshotPath())
-				ts, _ := identifierTargetsFromText(ledger, snap, req.Target)
+				ts, _ := identifierTargetsFromText(ledger, snap, target)
 				for _, t := range ts {
-					removed += deleteSanctions(ledger, "", "", t.Kind, t.Key, now)
+					n += deleteSanctions(ledger, "", "", t.Kind, t.Key, now)
 				}
 			}
-		} else if kind != "" && key != "" {
-			removed = deleteSanctions(ledger, "", "", kind, key, now)
+			return n, 0, http.StatusOK, ""
 		}
-		if removed == 0 {
+		if kind != "" && key != "" {
+			return deleteSanctions(ledger, "", "", kind, key, now), 0, http.StatusOK, ""
+		}
+		return 0, 0, http.StatusOK, ""
+	}
+
+	if len(req.Items) > 0 {
+		if len(req.Items) > 1000 {
+			return nil, http.StatusBadRequest, "한 번에 최대 1000개까지만 삭제할 수 있습니다"
+		}
+		for _, it := range req.Items {
+			n, p, _, _ := process(guiSanctionDeleteRequest{
+				ID: it.ID, RoundID: it.RoundID, TargetKind: it.TargetKind, TargetKey: it.TargetKey, Target: it.Target,
+			})
+			deleted += n
+			prunedRounds += p
+		}
+		if deleted == 0 && prunedRounds == 0 {
 			return nil, http.StatusNotFound, "일치하는 제재 기록이 없습니다"
 		}
-	}
-	if removed == 0 {
-		return nil, http.StatusNotFound, "일치하는 제재 기록이 없습니다"
+	} else {
+		n, p, status, msg := process(req)
+		if msg != "" {
+			return nil, status, msg
+		}
+		deleted += n
+		prunedRounds += p
+		if deleted == 0 && prunedRounds == 0 {
+			return nil, http.StatusNotFound, "일치하는 제재 기록이 없습니다"
+		}
 	}
 	if err := saveLedger(s.dirs.ledgerPath(), ledger); err != nil {
 		return nil, http.StatusInternalServerError, err.Error()
 	}
+	msg := fmt.Sprintf("제재 기록 %d건을 삭제했습니다", deleted)
+	if deleted == 0 && prunedRounds > 0 {
+		msg = "자동 감지 회차를 삭제했습니다"
+	} else if prunedRounds > 0 {
+		msg = fmt.Sprintf("제재 기록 %d건과 자동 감지 회차 %d개를 삭제했습니다", deleted, prunedRounds)
+	}
 	return map[string]any{
-		"removed": removed,
-		"message": fmt.Sprintf("제재 기록 %d건을 삭제했습니다", removed),
+		"removed": deleted,
+		"message": msg,
 	}, http.StatusOK, ""
 }
 
@@ -1562,46 +1823,88 @@ func (s *guiServer) applySanctionUpdate(id, note string, now time.Time) (map[str
 
 // ---- /api/import -----------------------------------------------------------
 
+func (s *guiServer) saveUploadedWorkbook(w http.ResponseWriter, r *http.Request) (tmpPath, origName string, cleanup func(), ok bool) {
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "업로드를 읽지 못했습니다: "+err.Error())
+		return "", "", nil, false
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "가져올 엑셀 파일이 없습니다")
+		return "", "", nil, false
+	}
+	defer file.Close()
+	origName = hdr.Filename
+	if !strings.EqualFold(filepath.Ext(origName), ".xlsx") {
+		writeJSONError(w, http.StatusBadRequest, ".xlsx 파일만 가져올 수 있습니다")
+		return "", "", nil, false
+	}
+	if err := os.MkdirAll(s.dirs.Data, 0o755); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "data 폴더를 만들지 못했습니다: "+err.Error())
+		return "", "", nil, false
+	}
+	tmp, err := os.CreateTemp(s.dirs.Data, "import-*.xlsx")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "임시 파일을 만들지 못했습니다: "+err.Error())
+		return "", "", nil, false
+	}
+	tmpPath = tmp.Name()
+	cleanup = func() { _ = os.Remove(tmpPath) }
+	if _, err := io.Copy(tmp, io.LimitReader(file, 64<<20)); err != nil {
+		tmp.Close()
+		cleanup()
+		writeJSONError(w, http.StatusInternalServerError, "파일을 저장하지 못했습니다: "+err.Error())
+		return "", "", nil, false
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		writeJSONError(w, http.StatusInternalServerError, "파일을 저장하지 못했습니다: "+err.Error())
+		return "", "", nil, false
+	}
+	return tmpPath, origName, cleanup, true
+}
+
+func (s *guiServer) handleImportPreview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	tmpPath, origName, cleanup, ok := s.saveUploadedWorkbook(w, r)
+	if !ok {
+		return
+	}
+	defer cleanup()
+
+	if !s.lockIfIdle() {
+		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	ledger, err := loadLedger(s.dirs.ledgerPath())
+	if err != nil {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pv, perr := previewImportWorkbook(tmpPath, ledger, time.Now())
+	s.mu.Unlock()
+	if perr != nil {
+		writeJSONError(w, http.StatusBadRequest, perr.Error())
+		return
+	}
+	pv.File = filepath.Base(origName)
+	writeJSON(w, http.StatusOK, map[string]any{"preview": pv})
+}
+
 func (s *guiServer) handleImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
 		return
 	}
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "업로드를 읽지 못했습니다: "+err.Error())
+	tmpPath, origName, cleanup, ok := s.saveUploadedWorkbook(w, r)
+	if !ok {
 		return
 	}
-	file, hdr, err := r.FormFile("file")
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "가져올 엑셀 파일이 없습니다")
-		return
-	}
-	defer file.Close()
-	origName := hdr.Filename
-	if !strings.EqualFold(filepath.Ext(origName), ".xlsx") {
-		writeJSONError(w, http.StatusBadRequest, ".xlsx 파일만 가져올 수 있습니다")
-		return
-	}
-	if err := os.MkdirAll(s.dirs.Data, 0o755); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "data 폴더를 만들지 못했습니다: "+err.Error())
-		return
-	}
-	tmp, err := os.CreateTemp(s.dirs.Data, "import-*.xlsx")
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "임시 파일을 만들지 못했습니다: "+err.Error())
-		return
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmp, io.LimitReader(file, 64<<20)); err != nil {
-		tmp.Close()
-		writeJSONError(w, http.StatusInternalServerError, "파일을 저장하지 못했습니다: "+err.Error())
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "파일을 저장하지 못했습니다: "+err.Error())
-		return
-	}
+	defer cleanup()
 
 	// Serialize the ledger update with collection jobs.
 	if !s.lockIfIdle() {
@@ -1617,30 +1920,273 @@ func (s *guiServer) handleImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// applyImport merges the uploaded workbook into the ledger. The caller must
-// hold s.mu (acquired through lockIfIdle).
+// applyImport merges the uploaded workbook into the ledger and records the
+// import for undo. The caller must hold s.mu (acquired through lockIfIdle).
 func (s *guiServer) applyImport(tmpPath, origName string, now time.Time) (map[string]any, int, string) {
 	ledger, err := loadLedger(s.dirs.ledgerPath())
 	if err != nil {
 		return nil, http.StatusInternalServerError, err.Error()
 	}
-	added, skipped, rowsRead, ierr := importWorkbook(tmpPath, ledger, now)
-	if ierr != nil {
-		return nil, http.StatusBadRequest, ierr.Error()
+	// Validate the workbook first so parse errors map to 400 instead of 500.
+	if _, perr := previewImportWorkbook(tmpPath, ledger, now); perr != nil {
+		return nil, http.StatusBadRequest, perr.Error()
 	}
-	if added > 0 {
-		ledger.UpdatedAt = now
-		if err := saveLedger(s.dirs.ledgerPath(), ledger); err != nil {
-			return nil, http.StatusInternalServerError, err.Error()
-		}
+	rec, err := applyImportFiles(s.dirs, ledger, []string{tmpPath}, []string{origName}, now)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err.Error()
+	}
+	msg := "새로 추가된 기록이 없습니다"
+	if rec.Added > 0 {
+		msg = fmt.Sprintf("가져오기 완료: 신규 %d건 추가, 건너뜀 %d건 (장부 총 %d건)", rec.Added, rec.Skipped, len(ledger.Records))
 	}
 	return map[string]any{
 		"file":         filepath.Base(origName),
-		"added":        added,
-		"skipped":      skipped,
-		"rows_read":    rowsRead,
+		"added":        rec.Added,
+		"skipped":      rec.Skipped,
+		"rows_read":    rec.RowsRead,
 		"ledger_total": len(ledger.Records),
+		"backup_name":  rec.BackupName,
+		"import_id":    rec.ID,
+		"message":      msg,
 	}, http.StatusOK, ""
+}
+
+func (s *guiServer) handleImportUndo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	if !s.lockIfIdle() {
+		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	ledger, err := loadLedger(s.dirs.ledgerPath())
+	if err != nil {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rec, uerr := undoLastImport(s.dirs, ledger, time.Now())
+	s.mu.Unlock()
+	if uerr != nil {
+		writeJSONError(w, http.StatusBadRequest, uerr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"removed":      rec.Added,
+		"files":        nonNilStrings(rec.Files),
+		"ledger_total": len(ledger.Records),
+		"message":      fmt.Sprintf("최근 가져오기를 되돌렸습니다: %s에서 추가된 기록 %d건 제거 (장부 총 %d건)", strings.Join(rec.Files, ", "), rec.Added, len(ledger.Records)),
+	})
+}
+
+// ---- /api/backup -----------------------------------------------------------
+
+type guiBackupRequest struct {
+	Name string `json:"name"`
+}
+
+func (s *guiServer) handleBackupList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "GET 요청만 허용됩니다")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": buildGUIBackups(s.dirs.Data)})
+}
+
+func (s *guiServer) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	if !s.lockIfIdle() {
+		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	created, err := backupCurrentData(s.dirs)
+	s.mu.Unlock()
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"created": created,
+		"message": fmt.Sprintf("백업을 만들었습니다: %s", strings.Join(created, ", ")),
+	})
+}
+
+func (s *guiServer) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	var req guiBackupRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		writeJSONError(w, http.StatusBadRequest, "복원할 백업 파일 이름을 지정하세요")
+		return
+	}
+	if !s.lockIfIdle() {
+		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	kind, err := restoreBackup(s.dirs, req.Name)
+	s.mu.Unlock()
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	label := "장부"
+	if kind == "snapshot" {
+		label = "스냅샷"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"kind":    kind,
+		"message": fmt.Sprintf("%s 백업을 복원했습니다: %s (복원 직전 파일도 자동 백업됨)", label, req.Name),
+	})
+}
+
+// ---- /api/exclusion --------------------------------------------------------
+
+type guiExclusionRequest struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"` // "history" | "sanction"
+	GalleryID  string `json:"gallery_id"`
+	PostNo     string `json:"post_no"`
+	CommentNo  string `json:"comment_no"`
+	TargetKind string `json:"target_kind"`
+	TargetKey  string `json:"target_key"`
+	Memo       string `json:"memo"`
+}
+
+func (s *guiServer) handleExclusionAdd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	var req guiExclusionRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kind != ExclusionHistory && kind != ExclusionSanction {
+		writeJSONError(w, http.StatusBadRequest, "제외 종류는 history 또는 sanction이어야 합니다")
+		return
+	}
+	if !s.lockIfIdle() {
+		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	ledger, err := loadLedger(s.dirs.ledgerPath())
+	if err != nil {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	now := time.Now()
+	memo := sanitizeNote(req.Memo)
+	var saved Exclusion
+	switch kind {
+	case ExclusionHistory:
+		g := strings.TrimSpace(req.GalleryID)
+		p := strings.TrimSpace(req.PostNo)
+		c := strings.TrimSpace(req.CommentNo)
+		if g == "" || p == "" || c == "" {
+			s.mu.Unlock()
+			writeJSONError(w, http.StatusBadRequest, "과거 이력 오탐 제외에는 게시글/댓글 번호가 필요합니다")
+			return
+		}
+		saved, _ = addHistoryExclusion(ledger, g, p, c, memo, now)
+	case ExclusionSanction:
+		tk, key, ok := normalizeExclusionTarget(req.TargetKind, req.TargetKey)
+		if !ok {
+			s.mu.Unlock()
+			writeJSONError(w, http.StatusBadRequest, "제재 대상 종류(code/identifier)와 값을 확인하세요")
+			return
+		}
+		saved, _ = addSanctionExclusion(ledger, tk, key, memo, now)
+	}
+	if err := saveLedger(s.dirs.ledgerPath(), ledger); err != nil {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"exclusion": saved,
+		"message":   "오탐 제외를 저장했습니다",
+	})
+}
+
+func (s *guiServer) handleExclusionDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	var req guiExclusionRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.lockIfIdle() {
+		writeJSONError(w, http.StatusConflict, "수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	ledger, err := loadLedger(s.dirs.ledgerPath())
+	if err != nil {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	now := time.Now()
+	removed := false
+	switch {
+	case strings.TrimSpace(req.ID) != "":
+		removed = removeExclusionByID(ledger, req.ID, now)
+	default:
+		kind := strings.ToLower(strings.TrimSpace(req.Kind))
+		switch kind {
+		case ExclusionHistory:
+			removed = removeHistoryExclusion(ledger, req.GalleryID, req.PostNo, req.CommentNo, now)
+		case ExclusionSanction:
+			tk, key, ok := normalizeExclusionTarget(req.TargetKind, req.TargetKey)
+			if ok {
+				removed = removeSanctionExclusion(ledger, tk, key, now)
+			}
+		}
+	}
+	if !removed {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "일치하는 오탐 제외가 없습니다")
+		return
+	}
+	if err := saveLedger(s.dirs.ledgerPath(), ledger); err != nil {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "message": "오탐 제외를 해제했습니다"})
+}
+
+// ---- /api/stats ------------------------------------------------------------
+
+func (s *guiServer) handleStats(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "GET 요청만 허용됩니다")
+		return
+	}
+	ledger, err := loadLedger(s.dirs.ledgerPath())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stats": buildGUIStats(ledger, time.Now())})
 }
 
 // ---- /api/download ---------------------------------------------------------

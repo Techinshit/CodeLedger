@@ -100,6 +100,7 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 	an := &Analysis{Post: snapshot.Post, GeneratedAt: generatedAt}
 	n := len(snapshot.Comments)
 	sanctionSummaries, sanctionByKey := buildSanctionSummaries(ledger, snapshot)
+	histExclMemos := historyExclusionMap(ledger)
 
 	// Quick records created from a comment carry Source "comment:<no>". Index
 	// them by comment number so each comment's hits can report whether its
@@ -170,6 +171,8 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 				}
 			}
 			commentDate, commentDateOK := parseCommentDateValue(c.Date)
+			histMemo, histExcluded := histExclMemos[commentID(snapshot.Post.GalleryID, snapshot.Post.PostNo, c.No)]
+			histSuppressed := false
 			matchSet := map[string]bool{}
 			histSeen := map[string]bool{}
 			dupSeen := map[string]bool{}
@@ -180,7 +183,7 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 				}
 			}
 			for _, k := range keys {
-				if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetCode, k)]; ok {
+				if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetCode, k)]; ok && !s.Excluded {
 					it.SanctionHits = append(it.SanctionHits, commentHitFrom(s))
 				}
 				if len(byCode[k]) > 1 {
@@ -205,6 +208,10 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 					if historyMatchIgnored(snapshot.Post, it.AuthorKey, commentDate, commentDateOK, r) {
 						continue
 					}
+					if histExcluded {
+						histSuppressed = true
+						continue
+					}
 					histSeen[rk] = true
 					it.HistoryMatches = append(it.HistoryMatches, recordToHistoryMatch(r))
 					it.DupHistory = true
@@ -216,8 +223,12 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 					}
 				}
 			}
+			if histSuppressed {
+				it.HistoryExcluded = true
+				it.ExclusionMemo = histMemo
+			}
 			if kind == "식별코드" || kind == "IP" {
-				if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetIdentifier, akey)]; ok {
+				if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetIdentifier, akey)]; ok && !s.Excluded {
 					it.SanctionHits = append(it.SanctionHits, commentHitFrom(s))
 				}
 			}
@@ -344,14 +355,14 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 		// submitted that has a sanction record.
 		idHits := 0
 		if bg.liveComments > 0 {
-			if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetIdentifier, g.AuthorKey)]; ok {
+			if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetIdentifier, g.AuthorKey)]; ok && !s.Excluded {
 				g.SanctionHits = append(g.SanctionHits, sanctionHitFrom(s))
 				idHits++
 			}
 		}
 		codeHits := 0
 		for _, code := range g.Codes {
-			if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetCode, codeKey(code))]; ok {
+			if s, ok := sanctionByKey[sanctionHitKey(SanctionTargetCode, codeKey(code))]; ok && !s.Excluded {
 				g.SanctionHits = append(g.SanctionHits, sanctionHitFrom(s))
 				codeHits++
 			}
@@ -404,6 +415,9 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 				s.MultiCode++
 			}
 		}
+		if it.HistoryExcluded {
+			s.HistoryExcluded++
+		}
 		switch it.Judge {
 		case JudgeDeleted:
 			s.Deleted++
@@ -431,6 +445,9 @@ func analyze(snapshot *Snapshot, ledger *Ledger, generatedAt time.Time) *Analysi
 			s.SanctionCodeTargets++
 		case SanctionTargetIdentifier:
 			s.SanctionIDTargets++
+		}
+		if ss.Excluded {
+			s.SanctionExcludedTargets++
 		}
 	}
 	for _, it := range items {

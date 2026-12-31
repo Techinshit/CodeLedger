@@ -34,6 +34,7 @@ func newAppDirs(base string) *appDirs {
 
 func (a *appDirs) ledgerPath() string   { return filepath.Join(a.Data, "ledger.json") }
 func (a *appDirs) snapshotPath() string { return filepath.Join(a.Data, "snapshot.json") }
+func (a *appDirs) backupsDir() string   { return filepath.Join(a.Data, "backups") }
 
 // resolveBaseDir decides where data/ and exports/ live:
 //  1. --dir flag
@@ -181,13 +182,106 @@ func loadLedger(path string) (*Ledger, error) {
 	}
 	l.Records = out
 	normalizeSanctions(l)
+	normalizeExclusions(l)
+	normalizeImports(l)
 	if l.Version < 2 {
 		l.Version = 2
 	}
 	return l, nil
 }
 
-func saveLedger(path string, l *Ledger) error {
+// normalizeExclusions repairs hand-edited or older exclusion records.
+func normalizeExclusions(l *Ledger) {
+	out := make([]Exclusion, 0, len(l.Exclusions))
+	seenID := map[string]bool{}
+	seenKey := map[string]bool{}
+	for _, e := range l.Exclusions {
+		e.ID = strings.TrimSpace(e.ID)
+		e.Kind = strings.ToLower(strings.TrimSpace(e.Kind))
+		e.GalleryID = strings.TrimSpace(e.GalleryID)
+		e.PostNo = strings.TrimSpace(e.PostNo)
+		e.CommentNo = strings.TrimSpace(e.CommentNo)
+		e.TargetKind = strings.ToLower(strings.TrimSpace(e.TargetKind))
+		e.TargetKey = strings.TrimSpace(e.TargetKey)
+		e.Memo = sanitizeNote(e.Memo)
+		var key string
+		switch e.Kind {
+		case ExclusionHistory:
+			if e.GalleryID == "" || e.PostNo == "" || e.CommentNo == "" {
+				continue
+			}
+			e.TargetKind, e.TargetKey = "", ""
+			key = e.Kind + "\x1f" + commentID(e.GalleryID, e.PostNo, e.CommentNo)
+		case ExclusionSanction:
+			switch e.TargetKind {
+			case SanctionTargetCode:
+				e.TargetKey = codeKey(e.TargetKey)
+			case SanctionTargetIdentifier:
+				e.TargetKey = strings.TrimSpace(e.TargetKey)
+			default:
+				continue
+			}
+			if e.TargetKey == "" {
+				continue
+			}
+			e.GalleryID, e.PostNo, e.CommentNo = "", "", ""
+			key = e.Kind + "\x1f" + sanctionHitKey(e.TargetKind, e.TargetKey)
+		default:
+			continue
+		}
+		if e.ID == "" {
+			e.ID = fmt.Sprintf("x-legacy-%d", len(out)+1)
+		}
+		for seenID[e.ID] {
+			e.ID += "x"
+		}
+		if seenKey[key] {
+			continue
+		}
+		seenID[e.ID] = true
+		seenKey[key] = true
+		out = append(out, e)
+	}
+	l.Exclusions = out
+}
+
+func normalizeImports(l *Ledger) {
+	out := make([]ImportRecord, 0, len(l.Imports))
+	seen := map[string]bool{}
+	for _, rec := range l.Imports {
+		rec.ID = strings.TrimSpace(rec.ID)
+		if rec.ID == "" {
+			rec.ID = fmt.Sprintf("i-legacy-%d", len(out)+1)
+		}
+		for seen[rec.ID] {
+			rec.ID += "x"
+		}
+		seen[rec.ID] = true
+		files := make([]string, 0, len(rec.Files))
+		for _, f := range rec.Files {
+			f = strings.TrimSpace(f)
+			if f != "" {
+				files = append(files, filepath.Base(f))
+			}
+		}
+		rec.Files = files
+		rec.BackupName = filepath.Base(strings.TrimSpace(rec.BackupName))
+		if rec.BackupName == "." || rec.BackupName == "" {
+			rec.BackupName = ""
+		}
+		keys := make([]string, 0, len(rec.AddedKeys))
+		for _, k := range rec.AddedKeys {
+			if k = strings.TrimSpace(k); k != "" {
+				keys = append(keys, k)
+			}
+		}
+		rec.AddedKeys = keys
+		out = append(out, rec)
+	}
+	l.Imports = out
+}
+
+func writeLedgerRaw(path string, l *Ledger) error {
 	if l.Version < 2 {
 		l.Version = 2
 	}
@@ -197,7 +291,17 @@ func saveLedger(path string, l *Ledger) error {
 	return nil
 }
 
+func saveLedger(path string, l *Ledger) error {
+	if _, err := backupExistingFile(path); err != nil {
+		return fmt.Errorf("장부 백업 실패: %w", err)
+	}
+	return writeLedgerRaw(path, l)
+}
+
 func saveSnapshot(path string, s *Snapshot) error {
+	if _, err := backupExistingFile(path); err != nil {
+		return fmt.Errorf("스냅샷 백업 실패: %w", err)
+	}
 	if err := writeJSONAtomic(path, s); err != nil {
 		return fmt.Errorf("스냅샷 저장 실패: %w", err)
 	}

@@ -15,7 +15,25 @@ import (
 	"time"
 )
 
-const appVersion = "1.5.0"
+// Version metadata. Release builds override appVersion/appCommit/appBuildDate
+// with -ldflags "-X main.appVersion=... -X main.appCommit=... -X main.appBuildDate=...".
+var (
+	appVersion   = "1.6.0"
+	appCommit    = "dev"
+	appBuildDate = "unknown"
+)
+
+func versionString() string {
+	v := "codeledger " + appVersion
+	if appCommit != "" && appCommit != "dev" {
+		v += " (commit " + appCommit
+		if appBuildDate != "" && appBuildDate != "unknown" {
+			v += ", built " + appBuildDate
+		}
+		v += ")"
+	}
+	return v
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -40,7 +58,7 @@ func run(args []string) error {
 	}
 	switch cmd {
 	case "version", "--version", "-v":
-		fmt.Println("codeledger", appVersion)
+		fmt.Println(versionString())
 		return nil
 	case "gui", "web", "ui":
 		return cmdGUI(base, cargs)
@@ -54,6 +72,10 @@ func run(args []string) error {
 		return cmdCheck(base, cargs)
 	case "import":
 		return cmdImport(base, cargs)
+	case "backup", "backups":
+		return cmdBackup(base, cargs)
+	case "exclude", "excludes":
+		return cmdExclude(base, cargs)
 	case "sanction", "sanctions":
 		return cmdSanction(base, cargs)
 	default:
@@ -130,7 +152,9 @@ func printUsage() {
   gui [옵션]                    브라우저 기반 GUI 실행 (수집·분석·검색·내보내기)
       --port <N>                사용할 포트 (기본 8765, 사용 중이면 다음 빈 포트 자동 선택)
       --no-open                 브라우저를 자동으로 열지 않음
-  collect <게시글 URL> [옵션]   댓글·대댓글을 수집하고 중복을 분석한 뒤 엑셀로 내보내기
+  collect <게시글 URL> [URL ...] [옵션]
+                                댓글·대댓글을 수집하고 중복을 분석한 뒤 엑셀로 내보내기
+                                (여러 URL을 주면 순서대로 차례대로 수집)
       --no-export               엑셀 내보내기 생략 (data 저장만)
       --code-regex <정규식>     코드 추출 정규식 직접 지정 (캡처 그룹 1을 사용)
       --sort <D|N|R>            댓글 정렬 (D=등록순 기본, N=최신순, R=답글순)
@@ -142,7 +166,22 @@ func printUsage() {
       --all                     모든 코드 보기 (기본: 2회 이상 등장한 코드만)
       --limit <N>               출력 개수 제한 (기본 30)
   check <코드|코드URL> [...]    특정 코드의 과거 이력 조회
-  import <엑셀파일> [...]        이전에 내보낸 '전체기록' 엑셀을 장부(history)에 반영
+  import <엑셀파일> [...] [옵션]
+                                이전에 내보낸 '전체기록' 엑셀을 장부(history)에 반영
+      --preview, --dry-run      장부에 쓰지 않고 추가/건너뜀 미리보기만 출력
+      --undo                    가장 최근 가져오기(import)를 되돌리기
+  backup <list|create|restore>  자동/수동 백업 관리 (data/backups)
+      list                      백업 목록 보기
+      create                    현재 data/ledger.json·snapshot.json 수동 백업
+      restore <백업파일명>      백업 파일로 복원 (복원 전 현재 파일도 자동 백업)
+  exclude <list|add|remove>     오탐 제외(화이트리스트) 관리
+      list                      오탐 제외 목록 보기
+      add [--history] [--post <갤러리>/<글번호> --comment <댓글번호>]
+          [--code <코드> | --identifier <식별자> | --sanction <대상>] [--memo <메모>]
+                                과거 이력/제재 이력 오탐 제외 추가
+      remove --id <ID> | [--history] [--post ... --comment ...]
+             | [--code ... | --identifier ... | --sanction ...]
+                                오탐 제외 해제
   sanction <하위명령> [옵션]     제재 이력(제재한 코드·식별자) 관리
       list                      제재 대상과 현재 재등장 여부 보기
       entries                   제재 기록을 1건씩 보기 (기록ID 포함)
@@ -161,8 +200,9 @@ func printUsage() {
                                 환경변수 CODELEDGER_DIR 로도 지정 가능
 
 저장 위치:
-  <기준폴더>/data/ledger.json     누적 코드 장부 + 제재 이력 (과거 중복 이력)
+  <기준폴더>/data/ledger.json     누적 코드 장부 + 제재 이력 + 오탐 제외 + 가져오기 이력
   <기준폴더>/data/snapshot.json   마지막 수집 결과
+  <기준폴더>/data/backups/        자동/수동 백업 (최근 30개씩 자동 보관)
   <기준폴더>/exports/*.xlsx       내보낸 엑셀 파일
 
 참고:
@@ -173,6 +213,10 @@ func printUsage() {
 예시:
   ./codeledger gui
   ./codeledger collect "https://gall.dcinside.com/mgallery/board/view/?id=eft&no=2912795"
+  ./codeledger collect "URL1" "URL2"
+  ./codeledger backup list
+  ./codeledger import --preview 예전_전체기록.xlsx
+  ./codeledger import --undo
   ./codeledger export --duplicates
   ./codeledger history
   ./codeledger history --all --limit 50
@@ -196,8 +240,10 @@ type collectOpts struct {
 // collectHooks receives progress notifications. Both callbacks are optional;
 // the CLI prints them and the GUI stores them in the running job.
 type collectHooks struct {
-	Step   func(stage, total int, title string)
-	Detail func(stage int, line string)
+	Step      func(stage, total int, title string)
+	Detail    func(stage int, line string)
+	ItemStart func(index, total int, url string)
+	ItemDone  func(index int, url string, res *collectResult, err error)
 }
 
 func (h *collectHooks) step(stage, total int, title string) {
@@ -209,6 +255,18 @@ func (h *collectHooks) step(stage, total int, title string) {
 func (h *collectHooks) detail(stage int, format string, args ...any) {
 	if h != nil && h.Detail != nil {
 		h.Detail(stage, fmt.Sprintf(format, args...))
+	}
+}
+
+func (h *collectHooks) itemStart(index, total int, url string) {
+	if h != nil && h.ItemStart != nil {
+		h.ItemStart(index, total, url)
+	}
+}
+
+func (h *collectHooks) itemDone(index int, url string, res *collectResult, err error) {
+	if h != nil && h.ItemDone != nil {
+		h.ItemDone(index, url, res, err)
 	}
 }
 
@@ -260,23 +318,28 @@ func executeCollect(base, rawURL string, opts collectOpts, hooks *collectHooks) 
 
 	hooks.step(2, 4, "댓글·대댓글을 수집하는 중...")
 	now := time.Now()
-	comments, totalCnt, adCount, err := f.fetchAllComments(p, sortOrder, now, pat)
+	comments, totalCnt, adCount, fetchedPages, fetchNote, err := f.fetchAllComments(p, sortOrder, now, pat)
 	if err != nil {
 		return nil, err
 	}
-	hooks.detail(2, "댓글 %d건 수집 (광고성 댓글 %d건 제외, API 집계 %d건)", len(comments), adCount, totalCnt)
+	hooks.detail(2, "댓글 %d건 수집 (광고성 댓글 %d건 제외, API 집계 %d건, %d페이지)", len(comments), adCount, totalCnt, fetchedPages)
+	if fetchNote != "" {
+		hooks.detail(2, "수집 진단: %s", fetchNote)
+	}
 
 	snap := &Snapshot{
 		Post: PostInfo{
-			GalleryID:   p.ID,
-			GalleryType: p.GalleryType,
-			GalleryName: p.GalleryName,
-			PostNo:      p.No,
-			Title:       p.Title,
-			URL:         p.FinalURL,
-			CollectedAt: now,
-			TotalCnt:    totalCnt,
-			AdCount:     adCount,
+			GalleryID:    p.ID,
+			GalleryType:  p.GalleryType,
+			GalleryName:  p.GalleryName,
+			PostNo:       p.No,
+			Title:        p.Title,
+			URL:          p.FinalURL,
+			CollectedAt:  now,
+			TotalCnt:     totalCnt,
+			AdCount:      adCount,
+			FetchedPages: fetchedPages,
+			FetchNote:    fetchNote,
 		},
 		Comments: comments,
 	}
@@ -340,14 +403,86 @@ func executeCollect(base, rawURL string, opts collectOpts, hooks *collectHooks) 
 	}, nil
 }
 
+const maxCollectURLs = 50
+
+// collectQueueDelay is the pause between separate posts in a multi-URL queue.
+var collectQueueDelay = 350 * time.Millisecond
+
+// splitCollectURLs splits newline/whitespace/comma separated URL input and
+// removes duplicates while preserving order.
+func splitCollectURLs(inputs ...string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, in := range inputs {
+		for _, tok := range strings.FieldsFunc(in, func(r rune) bool {
+			switch r {
+			case '\n', '\r', '\t', ' ', ',', ';':
+				return true
+			}
+			return false
+		}) {
+			u := strings.TrimSpace(tok)
+			if u == "" {
+				continue
+			}
+			key := strings.ToLower(u)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+type collectQueueItem struct {
+	URL    string
+	Result *collectResult
+	Err    error
+}
+
+// executeCollectQueue runs executeCollect sequentially for each URL, mapping
+// the per-post 4 stages onto one combined progress total.
+func executeCollectQueue(base string, urls []string, opts collectOpts, hooks *collectHooks) []collectQueueItem {
+	total := len(urls)
+	items := make([]collectQueueItem, 0, total)
+	for i, rawURL := range urls {
+		if i > 0 && collectQueueDelay > 0 {
+			time.Sleep(collectQueueDelay)
+		}
+		hooks.itemStart(i+1, total, rawURL)
+		prefix := ""
+		if total > 1 {
+			prefix = fmt.Sprintf("[%d/%d] ", i+1, total)
+		}
+		baseStage := i * 4
+		sub := &collectHooks{}
+		if hooks != nil {
+			sub.Step = func(stage, _ int, title string) {
+				hooks.step(baseStage+stage, total*4, prefix+title)
+			}
+			sub.Detail = func(stage int, line string) {
+				if hooks.Detail != nil {
+					hooks.Detail(baseStage+stage, line)
+				}
+			}
+		}
+		res, err := executeCollect(base, rawURL, opts, sub)
+		items = append(items, collectQueueItem{URL: rawURL, Result: res, Err: err})
+		hooks.itemDone(i+1, rawURL, res, err)
+	}
+	return items
+}
+
 func cmdCollect(base string, args []string) error {
 	opts := collectOpts{sortOrder: "D"}
-	var rawURL string
+	var rawInputs []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Println("사용법: codeledger collect <게시글 URL> [--no-export] [--code-regex <정규식>] [--sort D|N|R]")
+			fmt.Println("사용법: codeledger collect <게시글 URL> [URL ...] [--no-export] [--code-regex <정규식>] [--sort D|N|R]")
 			return nil
 		case a == "--no-export":
 			opts.noExport = true
@@ -366,14 +501,15 @@ func cmdCollect(base string, args []string) error {
 		case strings.HasPrefix(a, "-") && a != "-":
 			return fmt.Errorf("알 수 없는 옵션입니다: %s (도움말: codeledger help)", a)
 		default:
-			if rawURL != "" {
-				return fmt.Errorf("게시글 URL은 하나만 지정할 수 있습니다: %s", a)
-			}
-			rawURL = a
+			rawInputs = append(rawInputs, a)
 		}
 	}
-	if rawURL == "" {
+	urls := splitCollectURLs(rawInputs...)
+	if len(urls) == 0 {
 		return errors.New("게시글 URL을 입력하세요. 예: codeledger collect \"https://gall.dcinside.com/mgallery/board/view/?id=eft&no=2912795\"")
+	}
+	if len(urls) > maxCollectURLs {
+		return fmt.Errorf("한 번에 최대 %d개 URL까지만 수집할 수 있습니다 (입력 %d개)", maxCollectURLs, len(urls))
 	}
 	if _, err := validateSortOrder(opts.sortOrder); err != nil {
 		return err
@@ -383,12 +519,23 @@ func cmdCollect(base string, args []string) error {
 		Step:   func(stage, total int, title string) { fmt.Printf("[%d/%d] %s\n", stage, total, title) },
 		Detail: func(stage int, line string) { fmt.Printf("      %s\n", line) },
 	}
-	res, err := executeCollect(base, rawURL, opts, hooks)
-	if err != nil {
-		return err
-	}
+	items := executeCollectQueue(base, urls, opts, hooks)
 	dirs := newAppDirs(base)
-	printCollectReport(res, dirs)
+	failures := 0
+	for i, it := range items {
+		if len(items) > 1 {
+			fmt.Printf("\n==================== [%d/%d] %s ====================\n", i+1, len(items), it.URL)
+		}
+		if it.Err != nil {
+			failures++
+			fmt.Printf("수집 실패: %v\n", it.Err)
+			continue
+		}
+		printCollectReport(it.Result, dirs)
+	}
+	if failures > 0 {
+		return fmt.Errorf("%d/%d개 게시글 수집에 실패했습니다", failures, len(items))
+	}
 	return nil
 }
 
@@ -400,8 +547,11 @@ func printCollectReport(res *collectResult, dirs *appDirs) {
 	fmt.Println("== 수집 결과 ==")
 	fmt.Printf("게시글 : %s\n", p.Title)
 	fmt.Printf("         %s\n", p.URL)
-	fmt.Printf("댓글   : %d건 (일반 %d / 대댓글 %d / 삭제 %d / 코드없음 %d / 광고 제외 %d)\n",
-		s.TotalComments, s.TopLevel, s.Replies, s.Deleted, s.NoCode, s.Ads)
+	fmt.Printf("댓글   : %d건 (일반 %d / 대댓글 %d / 삭제 %d / 코드없음 %d / 광고 제외 %d, %d페이지)\n",
+		s.TotalComments, s.TopLevel, s.Replies, s.Deleted, s.NoCode, s.Ads, p.FetchedPages)
+	if p.FetchNote != "" {
+		fmt.Printf("진단   : %s\n", p.FetchNote)
+	}
 	fmt.Printf("코드   : %d개 추출 (고유 %d개)\n", s.CodeOccurrences, s.UniqueCodes)
 	fmt.Printf("판정   : 정상 %d / 현재 중복 %d / 과거 이력 중복 %d / 현재+과거 %d / 복수 코드 %d\n",
 		s.Normal, s.DupCurrent, s.DupHistory, s.DupBoth, s.JudgeMulti)
@@ -416,6 +566,12 @@ func printCollectReport(res *collectResult, dirs *appDirs) {
 	if s.SanctionTargets > 0 {
 		fmt.Printf("제재   : 제재 이력 대상 %d개 (코드 %d · 식별자 %d) / 현재 재등장 댓글 %d건\n",
 			s.SanctionTargets, s.SanctionCodeTargets, s.SanctionIDTargets, s.SanctionHitComments)
+		if s.SanctionExcludedTargets > 0 {
+			fmt.Printf("         오탐 제외 대상 %d개\n", s.SanctionExcludedTargets)
+		}
+	}
+	if s.HistoryExcluded > 0 {
+		fmt.Printf("제외   : 과거 이력 오탐 제외 댓글 %d건\n", s.HistoryExcluded)
 	}
 
 	if len(an.DuplicateCodes) > 0 {
@@ -734,18 +890,26 @@ func cmdCheck(base string, args []string) error {
 
 func cmdImport(base string, args []string) error {
 	var files []string
+	preview, undo := false, false
 	for _, a := range args {
-		if a == "-h" || a == "--help" {
-			fmt.Println("사용법: codeledger import <전체기록 엑셀 파일> [파일 ...]")
+		switch {
+		case a == "-h" || a == "--help":
+			fmt.Println("사용법: codeledger import <전체기록 엑셀 파일> [파일 ...] [--preview] [--undo]")
+			fmt.Println("  --preview, --dry-run  장부에 저장하지 않고 추가/건너뜀 미리보기만 출력")
+			fmt.Println("  --undo                가장 최근에 가져온 기록(import)을 되돌리기")
 			return nil
-		}
-		if strings.HasPrefix(a, "-") {
+		case a == "--preview" || a == "--dry-run":
+			preview = true
+		case a == "--undo":
+			undo = true
+		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("알 수 없는 옵션입니다: %s", a)
+		default:
+			files = append(files, a)
 		}
-		files = append(files, a)
 	}
-	if len(files) == 0 {
-		return errors.New("가져올 엑셀 파일(.xlsx) 경로를 입력하세요")
+	if undo && preview {
+		return errors.New("--undo와 --preview는 함께 사용할 수 없습니다")
 	}
 	dirs := newAppDirs(base)
 	ledger, err := loadLedger(dirs.ledgerPath())
@@ -753,25 +917,59 @@ func cmdImport(base string, args []string) error {
 		return err
 	}
 	now := time.Now()
-	totalAdded, totalSkipped, totalRows := 0, 0, 0
-	for _, file := range files {
-		added, skipped, rowsRead, ierr := importWorkbook(file, ledger, now)
-		if ierr != nil {
-			return ierr
+	if undo {
+		rec, uerr := undoLastImport(dirs, ledger, now)
+		if uerr != nil {
+			return uerr
 		}
-		fmt.Printf("%s: %d행 읽음 (신규 %d건, 이미 있는 기록 %d건 건너뜀)\n", file, rowsRead, added, skipped)
-		totalAdded += added
-		totalSkipped += skipped
-		totalRows += rowsRead
+		fmt.Printf("가져오기 되돌리기 완료: %s에서 추가된 기록 %d건을 제거했습니다 (장부 총 %d건)\n",
+			strings.Join(rec.Files, ", "), rec.Added, len(ledger.Records))
+		return nil
 	}
-	if totalAdded > 0 {
-		ledger.UpdatedAt = now
-		if err := saveLedger(dirs.ledgerPath(), ledger); err != nil {
-			return err
+	if len(files) == 0 {
+		return errors.New("가져올 엑셀 파일(.xlsx) 경로를 입력하세요")
+	}
+	if preview {
+		clone := &Ledger{Records: append([]Record(nil), ledger.Records...)}
+		totalAdded, totalSkipped, totalRows := 0, 0, 0
+		for _, file := range files {
+			before := len(clone.Records)
+			added, skipped, rowsRead, ierr := importWorkbook(file, clone, now)
+			if ierr != nil {
+				return ierr
+			}
+			fmt.Printf("%s: %d행 읽음 (신규 %d건, 이미 있는 기록 %d건 건너뜀)\n", file, rowsRead, added, skipped)
+			shown := 0
+			for i := before; i < len(clone.Records) && shown < 5; i++ {
+				r := clone.Records[i]
+				fmt.Printf("  + %s · %s/%s 댓글 #%s · %s\n", r.Code, dash(r.GalleryID), dash(r.PostNo), r.CommentNo, authorLabel(r.AuthorKind, r.AuthorDisplay, r.Nickname))
+				shown++
+			}
+			if added > shown {
+				fmt.Printf("  ... 외 %d건\n", added-shown)
+			}
+			totalAdded += added
+			totalSkipped += skipped
+			totalRows += rowsRead
 		}
+		fmt.Printf("미리보기 완료: %d행 → 추가 예정 %d건, 건너뜀 %d건 (장부 변화 없음, 현재 %d건)\n",
+			totalRows, totalAdded, totalSkipped, len(ledger.Records))
+		return nil
 	}
-	fmt.Printf("완료: %d행 → 신규 기록 %d건 추가, 기존 기록 %d건 건너뜀 (장부 총 %d건)\n",
-		totalRows, totalAdded, totalSkipped, len(ledger.Records))
+	rec, err := applyImportFiles(dirs, ledger, files, files, now)
+	if err != nil {
+		return err
+	}
+	if rec.Added == 0 {
+		fmt.Printf("완료: %d행 읽음 → 신규 기록 없음, 기존/중복 기록 %d건 건너뜀 (장부 총 %d건)\n",
+			rec.RowsRead, rec.Skipped, len(ledger.Records))
+		return nil
+	}
+	fmt.Printf("완료: %d행 읽음 → 신규 기록 %d건 추가, 기존 기록 %d건 건너뜀 (장부 총 %d건)\n",
+		rec.RowsRead, rec.Added, rec.Skipped, len(ledger.Records))
+	if rec.BackupName != "" {
+		fmt.Printf("가져오기 전 백업: data/backups/%s (되돌리기: codeledger import --undo)\n", rec.BackupName)
+	}
 	return nil
 }
 

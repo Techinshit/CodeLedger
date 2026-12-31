@@ -23,8 +23,16 @@ import (
 const (
 	defaultUA      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	desktopBaseURL = "https://gall.dcinside.com"
-	commentAPIURL  = desktopBaseURL + "/board/comment/"
 	maxCommentPage = 1000
+)
+
+// commentAPIURL is a variable so tests can point it at a local test server.
+var commentAPIURL = desktopBaseURL + "/board/comment/"
+
+// Politeness/backoff knobs. They are variables so tests can disable waiting.
+var (
+	commentPageDelay = 350 * time.Millisecond
+	retryBaseDelay   = 1500 * time.Millisecond
 )
 
 var (
@@ -427,8 +435,9 @@ func (f *httpFetcher) doWithRetry(build func() (*http.Request, error), validate 
 				}
 			}
 		}
-		if attempt < 3 {
-			time.Sleep(time.Duration(attempt) * 1200 * time.Millisecond)
+		if attempt < 4-1 && retryBaseDelay > 0 {
+			// Exponential backoff with a small attempt multiplier: 1.5s, 3s.
+			time.Sleep(retryBaseDelay * time.Duration(attempt))
 		}
 	}
 	return nil, nil, lastErr
@@ -473,9 +482,9 @@ func (f *httpFetcher) getPostPage(inputURL string) (*postPage, error) {
 	})
 	if err != nil {
 		if errors.Is(err, errChallenge) {
-			return nil, errors.New("DCInside가 Cloudflare 보호 페이지를 반환했습니다. 잠시 후 다시 시도해 주세요")
+			return nil, errors.New("DCInside가 Cloudflare 보호 페이지를 반환했습니다. 잠시 후 다시 시도하거나 브라우저에서 게시글을 한 번 연 뒤 다시 시도해 주세요")
 		}
-		return nil, err
+		return nil, fmt.Errorf("게시글 페이지를 가져오지 못했습니다: %w", err)
 	}
 
 	finalURL := resp.Request.URL
@@ -652,11 +661,41 @@ func convertAPIComment(ac apiComment, now time.Time, pat *codePattern) (Comment,
 	return c, true
 }
 
+// fetchDiagnostics describes why the number of comments collected may differ
+// from the API's total_cnt value.
+func fetchDiagnostics(totalCnt, collected, adCount, pages int, stoppedEarly bool) string {
+	var parts []string
+	raw := collected + adCount
+	if totalCnt != raw {
+		parts = append(parts, fmt.Sprintf("API 집계(total_cnt) %d건 · 실제 수집 %d건 + 광고 제외 %d건 = %d건 (차이 %+d건)",
+			totalCnt, collected, adCount, raw, totalCnt-raw))
+	}
+	if stoppedEarly {
+		parts = append(parts, fmt.Sprintf("%d페이지까지 확인 후 빈 페이지/중복 응답으로 조기 종료", pages))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func friendlyCommentFetchError(page int, err error) error {
+	switch {
+	case errors.Is(err, errChallenge):
+		return fmt.Errorf("댓글 %d페이지 수집 실패: DCInside가 Cloudflare 보호 페이지를 반환했습니다. 잠시 후 다시 시도하거나 브라우저에서 게시글을 연 뒤 다시 시도해 주세요: %w", page, err)
+	case errors.Is(err, errToken):
+		return fmt.Errorf("댓글 %d페이지 수집 실패: 댓글 API가 접근을 거부했습니다(토큰 만료 또는 요청 제한). 잠시 후 다시 시도해 주세요: %w", page, err)
+	default:
+		return fmt.Errorf("댓글 %d페이지를 가져오지 못했습니다: %w", page, err)
+	}
+}
+
 // fetchAllComments iterates through all comment pages and returns the
 // converted comments. Advertisement entries are counted but not returned.
-func (f *httpFetcher) fetchAllComments(p *postPage, sortOrder string, now time.Time, pat *codePattern) (comments []Comment, totalCnt int, adCount int, err error) {
+// pages is the number of successfully fetched comment pages and fetchNote
+// holds a human-readable diagnostic when total_cnt and the collected count
+// differ.
+func (f *httpFetcher) fetchAllComments(p *postPage, sortOrder string, now time.Time, pat *codePattern) (comments []Comment, totalCnt int, adCount int, pages int, fetchNote string, err error) {
 	seen := map[string]bool{}
 	maxPage := 1
+	stoppedEarly := false
 	for page := 1; page <= maxCommentPage; page++ {
 		var cr *commentResponse
 		var cerr error
@@ -671,9 +710,12 @@ func (f *httpFetcher) fetchAllComments(p *postPage, sortOrder string, now time.T
 			}
 		}
 		if cerr != nil {
-			return nil, 0, 0, fmt.Errorf("댓글 %d페이지를 가져오지 못했습니다: %w", page, cerr)
+			return nil, 0, 0, pages, "", friendlyCommentFetchError(page, cerr)
 		}
-		totalCnt = int(cr.TotalCnt)
+		pages++
+		if n := int(cr.TotalCnt); n > 0 {
+			totalCnt = n
+		}
 		added := 0
 		for _, ac := range cr.Comments {
 			if strings.TrimSpace(string(ac.Nicktype)) == "COMMENT_BOY" {
@@ -695,9 +737,18 @@ func (f *httpFetcher) fetchAllComments(p *postPage, sortOrder string, now time.T
 		if pageMax := maxPaginationPage(cr.Pagination); pageMax > maxPage {
 			maxPage = pageMax
 		}
-		if page >= maxPage || added == 0 {
+		if page >= maxPage {
 			break
 		}
+		if added == 0 {
+			stoppedEarly = true
+			break
+		}
+		// Be polite between comment pages instead of hammering the endpoint.
+		if commentPageDelay > 0 {
+			time.Sleep(commentPageDelay)
+		}
 	}
-	return comments, totalCnt, adCount, nil
+	fetchNote = fetchDiagnostics(totalCnt, len(comments), adCount, pages, stoppedEarly)
+	return comments, totalCnt, adCount, pages, fetchNote, nil
 }

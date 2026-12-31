@@ -7,15 +7,17 @@ import "time"
 
 // PostInfo holds metadata about the collected DCInside post.
 type PostInfo struct {
-	GalleryID   string    `json:"gallery_id"`
-	GalleryType string    `json:"gallery_type,omitempty"`
-	GalleryName string    `json:"gallery_name,omitempty"`
-	PostNo      string    `json:"post_no"`
-	Title       string    `json:"title"`
-	URL         string    `json:"url"`
-	CollectedAt time.Time `json:"collected_at"`
-	TotalCnt    int       `json:"total_cnt"` // value of total_cnt returned by the comment API
-	AdCount     int       `json:"ad_count"`  // "댓글돌이" advertisement entries that were skipped
+	GalleryID    string    `json:"gallery_id"`
+	GalleryType  string    `json:"gallery_type,omitempty"`
+	GalleryName  string    `json:"gallery_name,omitempty"`
+	PostNo       string    `json:"post_no"`
+	Title        string    `json:"title"`
+	URL          string    `json:"url"`
+	CollectedAt  time.Time `json:"collected_at"`
+	TotalCnt     int       `json:"total_cnt"` // value of total_cnt returned by the comment API
+	AdCount      int       `json:"ad_count"`  // "댓글돌이" advertisement entries that were skipped
+	FetchedPages int       `json:"fetched_pages,omitempty"`
+	FetchNote    string    `json:"fetch_note,omitempty"` // diagnostic when total_cnt and collected count differ
 }
 
 // Comment is a single collected comment or reply.
@@ -155,17 +157,19 @@ type SanctionRound struct {
 // analysis has a snapshot, Reappeared/CurrentRefs tell whether the target is
 // visible again in the latest collection.
 type SanctionSummary struct {
-	TargetKind  string
-	TargetKey   string
-	Target      string
-	Nickname    string
-	Count       int
-	FirstAt     time.Time
-	LastAt      time.Time
-	LastNote    string
-	RoundIDs    []string
-	Reappeared  bool
-	CurrentRefs []string
+	TargetKind    string
+	TargetKey     string
+	Target        string
+	Nickname      string
+	Count         int
+	FirstAt       time.Time
+	LastAt        time.Time
+	LastNote      string
+	RoundIDs      []string
+	Reappeared    bool
+	CurrentRefs   []string
+	Excluded      bool   // marked as a false positive (오탐 제외)
+	ExclusionMemo string // reason attached to the exclusion
 }
 
 // SanctionHit is the per-comment / per-identifier view of a sanction target.
@@ -183,11 +187,46 @@ type SanctionHit struct {
 // plus the moderation (제재) history. Keeping both in one file means that
 // deleting data/ resets everything at once.
 type Ledger struct {
-	Version   int             `json:"version"`
-	UpdatedAt time.Time       `json:"updated_at"`
-	Records   []Record        `json:"records"`
-	Sanctions []Sanction      `json:"sanctions,omitempty"`
-	Rounds    []SanctionRound `json:"rounds,omitempty"`
+	Version    int             `json:"version"`
+	UpdatedAt  time.Time       `json:"updated_at"`
+	Records    []Record        `json:"records"`
+	Sanctions  []Sanction      `json:"sanctions,omitempty"`
+	Rounds     []SanctionRound `json:"rounds,omitempty"`
+	Exclusions []Exclusion     `json:"exclusions,omitempty"`
+	Imports    []ImportRecord  `json:"imports,omitempty"`
+}
+
+const (
+	ExclusionHistory  = "history"
+	ExclusionSanction = "sanction"
+)
+
+// Exclusion records a user-confirmed false positive. History exclusions apply
+// to one comment (all of its past-history matches); sanction exclusions apply
+// to one sanction target and stop it from being flagged as reappeared.
+type Exclusion struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"` // "history" | "sanction"
+	GalleryID  string    `json:"gallery_id,omitempty"`
+	PostNo     string    `json:"post_no,omitempty"`
+	CommentNo  string    `json:"comment_no,omitempty"`
+	TargetKind string    `json:"target_kind,omitempty"`
+	TargetKey  string    `json:"target_key,omitempty"`
+	Memo       string    `json:"memo,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ImportRecord keeps a short audit trail of workbook imports so the latest
+// import can be undone and previous imports remain visible in the GUI.
+type ImportRecord struct {
+	ID         string    `json:"id"`
+	At         time.Time `json:"at"`
+	Files      []string  `json:"files"`
+	RowsRead   int       `json:"rows_read"`
+	Added      int       `json:"added"`
+	Skipped    int       `json:"skipped"`
+	BackupName string    `json:"backup_name,omitempty"`
+	AddedKeys  []string  `json:"added_keys,omitempty"`
 }
 
 // HistoryMatch is a previous occurrence of a code that is not part of the
@@ -236,6 +275,8 @@ type AnalyzedComment struct {
 	CurrentMatchNos []string
 	HistoryMatches  []HistoryMatch
 	SanctionHits    []SanctionHit // moderation history matching this comment's codes or author
+	HistoryExcluded bool          // past-history duplicate was ignored by an 오탐 제외 entry
+	ExclusionMemo   string
 }
 
 // IdentifierGroup aggregates all comments written by the same identifier
@@ -284,30 +325,32 @@ type CodeHistoryRow struct {
 
 // Summary contains headline numbers for the 콘솔 출력 and 요약 sheet.
 type Summary struct {
-	TotalComments          int
-	TopLevel               int
-	Replies                int
-	Deleted                int
-	NoCode                 int
-	Ads                    int
-	CodeComments           int
-	CodeOccurrences        int
-	UniqueCodes            int
-	Normal                 int
-	DupCurrent             int
-	DupHistory             int
-	DupBoth                int
-	JudgeMulti             int
-	MultiCode              int
-	MultiSubmitIdentifiers int
-	Identifiers            int
-	LedgerRecords          int
-	LedgerUniqueCodes      int
-	LedgerDuplicateCodes   int
-	SanctionTargets        int
-	SanctionCodeTargets    int
-	SanctionIDTargets      int
-	SanctionHitComments    int
+	TotalComments           int
+	TopLevel                int
+	Replies                 int
+	Deleted                 int
+	NoCode                  int
+	Ads                     int
+	CodeComments            int
+	CodeOccurrences         int
+	UniqueCodes             int
+	Normal                  int
+	DupCurrent              int
+	DupHistory              int
+	DupBoth                 int
+	JudgeMulti              int
+	MultiCode               int
+	MultiSubmitIdentifiers  int
+	Identifiers             int
+	LedgerRecords           int
+	LedgerUniqueCodes       int
+	LedgerDuplicateCodes    int
+	SanctionTargets         int
+	SanctionCodeTargets     int
+	SanctionIDTargets       int
+	SanctionHitComments     int
+	HistoryExcluded         int
+	SanctionExcludedTargets int
 }
 
 const (
