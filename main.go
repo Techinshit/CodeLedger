@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.4.0"
+const appVersion = "1.5.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

@@ -16,7 +16,7 @@
 ## 1. 빠른 시작
 
 ```bash
-# 0) 가장 쉬운 방법: 브라우저 화면(GUI)으로 실행 (macOS는 CodeLedger.command 더블클릭)
+# 0) 가장 쉬운 방법: 브라우저 화면(GUI)으로 실행 (macOS는 CodeLedger.command, Windows는 CodeLedger.bat 더블클릭)
 ./codeledger gui
 
 # 1) 대상 게시글 수집 + 분석 + 엑셀 내보내기
@@ -113,6 +113,7 @@ codeledger [--dir <폴더>] <명령> [옵션]
 
 - 실행하면 `127.0.0.1:8765`에 로컬 서버가 뜨고 기본 브라우저가 자동으로 열립니다. **127.0.0.1(내 컴퓨터)에만** 열리므로 외부 네트워크에 노출되지 않습니다.
 - macOS에서는 `CodeLedger.command`를 더블클릭해도 됩니다. (`codeledger` 실행 파일과 같은 폴더에 있어야 합니다)
+- Windows에서는 `CodeLedger.bat`를 더블클릭해도 됩니다. (`codeledger.exe` 실행 파일과 같은 폴더에 있어야 합니다)
 - 이미 GUI가 실행 중이면 새로 띄우지 않고 기존 화면을 다시 엽니다. 기본 포트가 다른 프로그램이 쓰고 있으면 다음 빈 포트를 자동으로 찾습니다.
 - 화면(HTML/CSS/JS)은 실행 파일에 내장되어 있어 인터넷이나 별도 설치가 필요 없습니다.
 - 종료: 터미널 창에서 `Ctrl+C` 또는 화면 오른쪽 위 **프로그램 종료** 버튼. (수집한 데이터는 `data/`, `exports/`에 그대로 남습니다)
@@ -297,6 +298,8 @@ go build -o codeledger .
 GOOS=windows GOARCH=amd64 go build -o codeledger.exe .
 ```
 
+Windows에서는 `codeledger.exe`와 `CodeLedger.bat`을 같은 폴더에 두고 `CodeLedger.bat`을 더블클릭하면 GUI가 열립니다.
+
 의존성은 `github.com/xuri/excelize/v2` 하나뿐이며, 그 외에는 모두 Go 표준 라이브러리입니다.
 GUI 화면(`web/` 폴더)은 `//go:embed`로 실행 파일에 자동으로 내장되므로 별도 빌드 옵션이 필요 없습니다.
 `go run . collect <URL>` 로도 실행할 수 있습니다(이 경우 기준 폴더는 현재 작업 폴더).
@@ -309,6 +312,7 @@ GUI 화면(`web/` 폴더)은 `//go:embed`로 실행 파일에 자동으로 내�
 CodeLedger/
 ├── codeledger            실행 파일 (빌드 결과물, GUI 화면 내장)
 ├── CodeLedger.command    macOS 더블클릭 실행 파일 (codeledger gui 실행)
+├── CodeLedger.bat        Windows 더블클릭 실행 파일 (codeledger.exe gui 실행)
 ├── LICENSE.txt           PolyForm Noncommercial License 1.0.0 (비상업적 용도만 허용)
 ├── THIRD_PARTY_NOTICES.md 포함된 오픈소스 Go 모듈의 저작권 고지·라이선스 전문
 ├── go.mod, go.sum
@@ -373,7 +377,7 @@ CodeLedger/
 | 보증·책임 | 보증 없음, 책임 없음. 특허 라이선스 포함(특허 소송 제기 시 종료), 위반 통지 후 32일 내 시정 가능 |
 
 - 이 라이선스는 OSI 오픈소스 라이선스가 아닌 **source-available** 라이선스입니다. 상업적 이용 등 별도 허가가 필요하면 저작자에게 문의하세요.
-- 소스 파일(`*.go`, `web/*`, `CodeLedger.command`) 첫머리에 `SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0`와 `Required Notice` 줄을 표기해 두었습니다. 코드를 복사·재배포할 때는 이 줄들과 `LICENSE.txt`를 함께 유지하세요.
+- 소스 파일(`*.go`, `web/*`, `CodeLedger.command`, `CodeLedger.bat`) 첫머리에 `SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0`와 `Required Notice` 줄을 표기해 두었습니다. 코드를 복사·재배포할 때는 이 줄들과 `LICENSE.txt`를 함께 유지하세요.
 - `codeledger` 실행 파일에는 아래 오픈소스 Go 모듈이 컴파일되어 포함되어 있습니다. 각 모듈의 저작권 고지와 라이선스 전문은 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 정리되어 있습니다.
 
 | 모듈 | 라이선스 |
