@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -961,6 +962,7 @@ func (s *guiServer) handler() http.Handler {
 	mux.HandleFunc("/api/state", s.handleState)
 	mux.HandleFunc("/api/job", s.handleJob)
 	mux.HandleFunc("/api/collect", s.handleCollect)
+	mux.HandleFunc("/api/collect/html", s.handleCollectHTML)
 	mux.HandleFunc("/api/export", s.handleExport)
 	mux.HandleFunc("/api/history", s.handleHistory)
 	mux.HandleFunc("/api/check", s.handleCheck)
@@ -1134,6 +1136,7 @@ type guiCollectRequest struct {
 	Sort      string   `json:"sort"`
 	CodeRegex string   `json:"code_regex"`
 	NoExport  bool     `json:"no_export"`
+	Cookie    string   `json:"cookie"`
 }
 
 func (s *guiServer) handleCollect(w http.ResponseWriter, r *http.Request) {
@@ -1165,6 +1168,11 @@ func (s *guiServer) handleCollect(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if len(req.Cookie) > maxCookieInputSize {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("쿠키 값이 너무 큽니다 (최대 %dKB)", maxCookieInputSize/1024))
+		return
+	}
+	cookieHeader := normalizeCookieHeader(req.Cookie)
 
 	s.mu.Lock()
 	if s.job != nil && s.job.running {
@@ -1185,9 +1193,143 @@ func (s *guiServer) handleCollect(w http.ResponseWriter, r *http.Request) {
 	view := job.view()
 	s.mu.Unlock()
 
-	opts := collectOpts{sortOrder: sortOrder, codeRegex: req.CodeRegex, noExport: req.NoExport}
+	opts := collectOpts{sortOrder: sortOrder, codeRegex: req.CodeRegex, noExport: req.NoExport, CookieHeader: cookieHeader}
 	go s.runCollectJob(job, urls, opts)
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": view})
+}
+
+func (s *guiServer) handleCollectHTML(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST 요청만 허용됩니다")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSavedHTMLBytes+(1<<20))
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "저장한 HTML 파일을 읽지 못했습니다: "+err.Error())
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "저장한 HTML 파일을 선택하세요")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxSavedHTMLBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "저장한 HTML 파일을 읽지 못했습니다: "+err.Error())
+		return
+	}
+	if len(data) > maxSavedHTMLBytes {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("저장한 HTML 파일이 너무 큽니다 (최대 %dMB)", maxSavedHTMLBytes>>20))
+		return
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "저장한 HTML 파일이 비어 있습니다")
+		return
+	}
+	sortOrder, err := validateSortOrder(r.FormValue("sort"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := newCodePattern(r.FormValue("code_regex")); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cookie := r.FormValue("cookie")
+	if len(cookie) > maxCookieInputSize {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("쿠키 값이 너무 큽니다 (최대 %dKB)", maxCookieInputSize/1024))
+		return
+	}
+	fallbackURL := strings.TrimSpace(r.FormValue("url"))
+	if urls := splitCollectURLs(fallbackURL); len(urls) > 1 {
+		writeJSONError(w, http.StatusBadRequest, "저장한 HTML 수집에는 게시글 주소를 하나만 입력하세요")
+		return
+	}
+	noExport := r.FormValue("no_export") == "1" || strings.EqualFold(r.FormValue("no_export"), "true")
+	filename := "saved.html"
+	if hdr != nil && strings.TrimSpace(hdr.Filename) != "" {
+		filename = filepath.Base(strings.TrimSpace(hdr.Filename))
+	}
+
+	s.mu.Lock()
+	if s.job != nil && s.job.running {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, "이미 수집이 진행 중입니다. 끝난 뒤 다시 시도하세요")
+		return
+	}
+	job := &collectJob{
+		id:        strconv.FormatInt(time.Now().UnixNano(), 36),
+		running:   true,
+		total:     4,
+		url:       filename,
+		urlIndex:  1,
+		urlTotal:  1,
+		startedAt: time.Now(),
+	}
+	s.job = job
+	view := job.view()
+	s.mu.Unlock()
+
+	opts := collectOpts{sortOrder: sortOrder, codeRegex: r.FormValue("code_regex"), noExport: noExport, CookieHeader: normalizeCookieHeader(cookie)}
+	go s.runSavedHTMLJob(job, data, filename, fallbackURL, opts)
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": view})
+}
+
+func (s *guiServer) runSavedHTMLJob(job *collectJob, data []byte, filename, fallbackURL string, opts collectOpts) {
+	var lastRes *collectResult
+	failed := 0
+	var failedMsgs []string
+	var reappeared []string
+	hooks := &collectHooks{
+		Step: func(stage, total int, title string) {
+			s.updateJob(job, func(j *collectJob) {
+				j.stage = stage
+				j.total = total
+				j.stageTitle = title
+				j.message = ""
+				j.logs = append(j.logs, fmt.Sprintf("[%d/%d] %s", stage, total, title))
+			})
+		},
+		Detail: func(stage int, line string) {
+			s.updateJob(job, func(j *collectJob) {
+				j.message = line
+				j.logs = append(j.logs, line)
+			})
+		},
+	}
+	res, err := executeCollectSavedHTMLData(s.base, data, filename, fallbackURL, opts, hooks)
+	if err != nil {
+		failed = 1
+		failedMsgs = append(failedMsgs, err.Error())
+	} else {
+		lastRes = res
+		if an := res.Analysis; an != nil {
+			seen := map[string]bool{}
+			for _, st := range an.SanctionTargets {
+				if !st.Reappeared {
+					continue
+				}
+				label := st.Target
+				if label == "" {
+					label = st.TargetKey
+				}
+				if st.TargetKind == SanctionTargetIdentifier {
+					label = "식별자 " + label
+				} else {
+					label = "코드 " + label
+				}
+				if !seen[label] {
+					seen[label] = true
+					reappeared = append(reappeared, label)
+				}
+			}
+		}
+	}
+	s.finishCollectJob(job, lastRes, failed, failedMsgs, reappeared, 1)
 }
 
 func (s *guiServer) runCollectJob(job *collectJob, urls []string, opts collectOpts) {
@@ -1257,6 +1399,10 @@ func (s *guiServer) runCollectJob(job *collectJob, urls []string, opts collectOp
 		},
 	}
 	_ = executeCollectQueue(s.base, urls, opts, hooks)
+	s.finishCollectJob(job, lastRes, failed, failedMsgs, reappeared, totalURLs)
+}
+
+func (s *guiServer) finishCollectJob(job *collectJob, lastRes *collectResult, failed int, failedMsgs, reappeared []string, totalURLs int) {
 	s.updateJob(job, func(j *collectJob) {
 		j.running = false
 		j.done = true

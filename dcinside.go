@@ -11,6 +11,7 @@ import (
 	"html"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -22,12 +23,17 @@ import (
 
 const (
 	defaultUA      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	mobileUA       = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 	desktopBaseURL = "https://gall.dcinside.com"
 	maxCommentPage = 1000
 )
 
-// commentAPIURL is a variable so tests can point it at a local test server.
-var commentAPIURL = desktopBaseURL + "/board/comment/"
+// Endpoints are variables so tests can point them at local test servers.
+var (
+	commentAPIURL       = desktopBaseURL + "/board/comment/"
+	mobileBaseURL       = "https://m.dcinside.com"
+	mobileCommentAPIURL = mobileBaseURL + "/ajax/response-comment"
+)
 
 // Politeness/backoff knobs. They are variables so tests can disable waiting.
 var (
@@ -216,18 +222,23 @@ func parseCommentDate(raw string, ref time.Time) string {
 	if raw == "" {
 		return ""
 	}
-	for _, layout := range []string{"2006-01-02 15:04:05", "2006.01.02 15:04:05"} {
+	for _, layout := range []string{
+		"2006-01-02 15:04:05", "2006.01.02 15:04:05",
+		"2006-01-02 15:04", "2006.01.02 15:04",
+	} {
 		if t, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
 			return t.Format("2006-01-02 15:04:05")
 		}
 	}
-	if t, err := time.ParseInLocation("01.02 15:04:05", raw, time.Local); err == nil {
-		t = time.Date(ref.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local)
-		// A comment written in a future month must belong to the previous year.
-		if t.After(ref.AddDate(0, 1, 0)) {
-			t = t.AddDate(-1, 0, 0)
+	for _, layout := range []string{"01.02 15:04:05", "01.02 15:04"} {
+		if t, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
+			t = time.Date(ref.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local)
+			// A comment written in a future month must belong to the previous year.
+			if t.After(ref.AddDate(0, 1, 0)) {
+				t = t.AddDate(-1, 0, 0)
+			}
+			return t.Format("2006-01-02 15:04:05")
 		}
-		return t.Format("2006-01-02 15:04:05")
 	}
 	return raw
 }
@@ -306,12 +317,30 @@ func canonicalPostURL(original *url.URL, ref galleryRef) string {
 // ---------------------------------------------------------------------------
 
 type httpFetcher struct {
-	client *http.Client
+	client       *http.Client
+	cookieHeader string
 }
 
 func newHTTPFetcher() *httpFetcher {
+	return newHTTPFetcherWithCookie("")
+}
+
+func newHTTPFetcherWithCookie(cookie string) *httpFetcher {
 	jar, _ := cookiejar.New(nil)
-	return &httpFetcher{client: &http.Client{Jar: jar, Timeout: 45 * time.Second}}
+	return &httpFetcher{
+		client:       &http.Client{Jar: jar, Timeout: 45 * time.Second},
+		cookieHeader: normalizeCookieHeader(cookie),
+	}
+}
+
+// politeSleep sleeps for base with 20% jitter so repeated requests do not
+// arrive at a fixed interval. Tests set base to 0 to disable waiting.
+func politeSleep(base time.Duration) {
+	if base <= 0 {
+		return
+	}
+	factor := 0.8 + rand.Float64()*0.4
+	time.Sleep(time.Duration(float64(base) * factor))
 }
 
 type postPage struct {
@@ -324,6 +353,7 @@ type postPage struct {
 	GalleryName string
 	ESNO        string
 	CVT         string
+	FromMobile  bool
 }
 
 // flexString unmarshals a JSON string or number into a string.
@@ -430,21 +460,24 @@ func (f *httpFetcher) doWithRetry(build func() (*http.Request, error), validate 
 				return body, resp, nil
 			} else {
 				lastErr = verr
-				if errors.Is(verr, errToken) {
+				// A token rejection or Cloudflare challenge will not resolve
+				// by hammering the same endpoint; fall back or report instead.
+				if errors.Is(verr, errToken) || errors.Is(verr, errChallenge) {
 					break
 				}
 			}
 		}
-		if attempt < 4-1 && retryBaseDelay > 0 {
-			// Exponential backoff with a small attempt multiplier: 1.5s, 3s.
-			time.Sleep(retryBaseDelay * time.Duration(attempt))
+		if attempt < 3 {
+			// Exponential backoff with jitter: e.g. 1.5s, 3s.
+			politeSleep(retryBaseDelay * time.Duration(attempt))
 		}
 	}
 	return nil, nil, lastErr
 }
 
 // getPostPage downloads the post page and extracts the tokens required by the
-// comment AJAX endpoint.
+// comment AJAX endpoint. If the desktop page is behind Cloudflare, it retries
+// with the mobile gallery page (which does not need the desktop tokens).
 func (f *httpFetcher) getPostPage(inputURL string) (*postPage, error) {
 	inputURL = strings.TrimSpace(inputURL)
 	if inputURL == "" {
@@ -457,16 +490,41 @@ func (f *httpFetcher) getPostPage(inputURL string) (*postPage, error) {
 	if err != nil || u.Host == "" {
 		return nil, fmt.Errorf("올바른 URL이 아닙니다: %s", inputURL)
 	}
+	ref := parseGalleryRef(u)
 
+	p, derr := f.getDesktopPostPage(inputURL, u)
+	if derr == nil {
+		return p, nil
+	}
+	fallback := errors.Is(derr, errChallenge) || strings.Contains(derr.Error(), "e_s_n_o")
+	if fallback && ref.ID != "" && ref.No != "" {
+		if mp, merr := f.getMobilePostPage(inputURL, ref); merr == nil {
+			return mp, nil
+		} else if errors.Is(derr, errChallenge) || errors.Is(merr, errChallenge) {
+			return nil, fmt.Errorf("DCInside가 Cloudflare 보호 페이지를 반환했습니다. 잠시 후 다시 시도하거나 브라우저에서 게시글을 한 번 연 뒤(또는 세션 쿠키를 지정한 뒤) 다시 시도해 주세요: %w (모바일 페이지 대체 시도도 차단됨)", errChallenge)
+		} else {
+			return nil, fmt.Errorf("게시글 페이지를 가져오지 못했습니다: %w (모바일 페이지 대체 시도도 실패: %v)", derr, merr)
+		}
+	}
+	if errors.Is(derr, errChallenge) {
+		return nil, fmt.Errorf("DCInside가 Cloudflare 보호 페이지를 반환했습니다. 잠시 후 다시 시도하거나 브라우저에서 게시글을 한 번 연 뒤(또는 세션 쿠키를 지정한 뒤) 다시 시도해 주세요: %w", errChallenge)
+	}
+	return nil, fmt.Errorf("게시글 페이지를 가져오지 못했습니다: %w", derr)
+}
+
+func (f *httpFetcher) getDesktopPostPage(inputURL string, u *url.URL) (*postPage, error) {
 	body, resp, err := f.doWithRetry(func() (*http.Request, error) {
 		req, err := http.NewRequest(http.MethodGet, inputURL, nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", defaultUA)
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-		req.Header.Set("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7")
+		setBrowserHeaders(req, defaultUA, "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
 		req.Header.Set("Upgrade-Insecure-Requests", "1")
+		req.Header.Set("Sec-Fetch-Site", "none")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-User", "?1")
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		f.applyCookie(req)
 		return req, nil
 	}, func(status int, body []byte) error {
 		if looksLikeChallenge(body) {
@@ -481,10 +539,7 @@ func (f *httpFetcher) getPostPage(inputURL string) (*postPage, error) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, errChallenge) {
-			return nil, errors.New("DCInside가 Cloudflare 보호 페이지를 반환했습니다. 잠시 후 다시 시도하거나 브라우저에서 게시글을 한 번 연 뒤 다시 시도해 주세요")
-		}
-		return nil, fmt.Errorf("게시글 페이지를 가져오지 못했습니다: %w", err)
+		return nil, err
 	}
 
 	finalURL := resp.Request.URL
@@ -547,6 +602,65 @@ func (f *httpFetcher) getPostPage(inputURL string) (*postPage, error) {
 	return p, nil
 }
 
+func setBrowserHeaders(req *http.Request, ua, accept string) {
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", accept)
+	req.Header.Set("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7")
+}
+
+func (f *httpFetcher) getMobilePostPage(inputURL string, ref galleryRef) (*postPage, error) {
+	mobileURL := strings.TrimRight(mobileBaseURL, "/") + "/board/" + url.PathEscape(ref.ID) + "/" + url.PathEscape(ref.No)
+	body, _, err := f.doWithRetry(func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodGet, mobileURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		setBrowserHeaders(req, mobileUA, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		req.Header.Set("Upgrade-Insecure-Requests", "1")
+		req.Header.Set("Sec-Fetch-Site", "none")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		f.applyCookie(req)
+		return req, nil
+	}, func(status int, body []byte) error {
+		if looksLikeChallenge(body) || status == http.StatusForbidden {
+			return errChallenge
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("모바일 게시글 페이지 요청 실패 (HTTP %d)", status)
+		}
+		if len(bytes.TrimSpace(body)) == 0 {
+			return errors.New("모바일 게시글 페이지가 비어 있습니다")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	doc, perr := parseHTMLDocument(body)
+	if perr != nil {
+		return nil, perr
+	}
+	mp, perr := parsePageMetadata(doc, body, inputURL)
+	if perr != nil {
+		// The caller-provided ref is authoritative even if the mobile page
+		// has no canonical URL.
+		mp = &postPage{
+			InputURL:    inputURL,
+			FinalURL:    canonicalPostURL(nil, ref),
+			ID:          ref.ID,
+			No:          ref.No,
+			GalleryType: ref.Type,
+		}
+		if mp.GalleryType == "" {
+			mp.GalleryType = "G"
+		}
+	}
+	mp.InputURL = inputURL
+	mp.FromMobile = true
+	return mp, nil
+}
+
 func firstSubmatch(re *regexp.Regexp, s string) string {
 	if m := re.FindStringSubmatch(s); len(m) > 1 {
 		return strings.TrimSpace(m[1])
@@ -579,13 +693,15 @@ func (f *httpFetcher) fetchCommentPage(p *postPage, page int, sortOrder string) 
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", defaultUA)
+		setBrowserHeaders(req, defaultUA, "application/json, text/javascript, */*; q=0.01")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("Origin", desktopBaseURL)
 		req.Header.Set("Referer", p.FinalURL)
-		req.Header.Set("Accept", "application/json, text/javascript, */*; q=0.01")
-		req.Header.Set("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		f.applyCookie(req)
 		return req, nil
 	}, func(status int, body []byte) error {
 		trimmed := bytes.TrimSpace(body)
@@ -666,7 +782,7 @@ func convertAPIComment(ac apiComment, now time.Time, pat *codePattern) (Comment,
 func fetchDiagnostics(totalCnt, collected, adCount, pages int, stoppedEarly bool) string {
 	var parts []string
 	raw := collected + adCount
-	if totalCnt != raw {
+	if totalCnt > 0 && totalCnt != raw {
 		parts = append(parts, fmt.Sprintf("API 집계(total_cnt) %d건 · 실제 수집 %d건 + 광고 제외 %d건 = %d건 (차이 %+d건)",
 			totalCnt, collected, adCount, raw, totalCnt-raw))
 	}
@@ -688,11 +804,49 @@ func friendlyCommentFetchError(page int, err error) error {
 }
 
 // fetchAllComments iterates through all comment pages and returns the
-// converted comments. Advertisement entries are counted but not returned.
-// pages is the number of successfully fetched comment pages and fetchNote
-// holds a human-readable diagnostic when total_cnt and the collected count
-// differ.
+// converted comments. If the desktop API is blocked by Cloudflare or rejects
+// tokens, it automatically retries through the mobile comment endpoint.
 func (f *httpFetcher) fetchAllComments(p *postPage, sortOrder string, now time.Time, pat *codePattern) (comments []Comment, totalCnt int, adCount int, pages int, fetchNote string, err error) {
+	if p.FromMobile {
+		return f.fetchAllMobileCommentsWithFallback(p, sortOrder, now, pat, nil)
+	}
+	comments, totalCnt, adCount, pages, fetchNote, err = f.fetchAllDesktopComments(p, sortOrder, now, pat)
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, errChallenge) && !errors.Is(err, errToken) {
+		return nil, 0, 0, 0, "", err
+	}
+	desktopErr := err
+	return f.fetchAllMobileCommentsWithFallback(p, sortOrder, now, pat, desktopErr)
+}
+
+func appendNote(note, extra string) string {
+	note = strings.TrimSpace(note)
+	extra = strings.TrimSpace(extra)
+	switch {
+	case note == "":
+		return extra
+	case extra == "":
+		return note
+	default:
+		return note + " · " + extra
+	}
+}
+
+func (f *httpFetcher) fetchAllMobileCommentsWithFallback(p *postPage, sortOrder string, now time.Time, pat *codePattern, desktopErr error) ([]Comment, int, int, int, string, error) {
+	comments, totalCnt, adCount, pages, note, err := f.fetchAllMobileComments(p, sortOrder, now, pat)
+	if err == nil {
+		note = appendNote(note, "데스크톱 차단으로 모바일 댓글 엔드포인트에서 대체 수집")
+		return comments, totalCnt, adCount, pages, note, nil
+	}
+	if desktopErr != nil {
+		return nil, 0, 0, 0, "", fmt.Errorf("%w (모바일 댓글 엔드포인트 대체 수집도 실패: %v)", desktopErr, err)
+	}
+	return nil, 0, 0, 0, "", err
+}
+
+func (f *httpFetcher) fetchAllDesktopComments(p *postPage, sortOrder string, now time.Time, pat *codePattern) (comments []Comment, totalCnt int, adCount int, pages int, fetchNote string, err error) {
 	seen := map[string]bool{}
 	maxPage := 1
 	stoppedEarly := false
@@ -706,6 +860,11 @@ func (f *httpFetcher) fetchAllComments(p *postPage, sortOrder string, now time.T
 			}
 			// Tokens may have expired: reload the post page and try again.
 			if np, gerr := f.getPostPage(p.InputURL); gerr == nil {
+				if np.FromMobile {
+					// The desktop page is now unavailable; let the caller use
+					// the mobile comment fallback from the beginning.
+					return nil, 0, 0, pages, "", errToken
+				}
 				p.ESNO, p.CVT, p.GalleryType = np.ESNO, np.CVT, np.GalleryType
 			}
 		}
@@ -745,9 +904,106 @@ func (f *httpFetcher) fetchAllComments(p *postPage, sortOrder string, now time.T
 			break
 		}
 		// Be polite between comment pages instead of hammering the endpoint.
-		if commentPageDelay > 0 {
-			time.Sleep(commentPageDelay)
+		politeSleep(commentPageDelay)
+	}
+	fetchNote = fetchDiagnostics(totalCnt, len(comments), adCount, pages, stoppedEarly)
+	return comments, totalCnt, adCount, pages, fetchNote, nil
+}
+
+func mobileSortValue(sortOrder string) string {
+	switch strings.ToUpper(strings.TrimSpace(sortOrder)) {
+	case "N":
+		return "new"
+	case "R":
+		return "reply"
+	default:
+		return ""
+	}
+}
+
+func (f *httpFetcher) fetchMobileCommentPage(id, no string, page int, csort string) ([]byte, error) {
+	form := url.Values{}
+	form.Set("id", id)
+	form.Set("no", no)
+	form.Set("cpage", strconv.Itoa(page))
+	form.Set("managerskill", "")
+	form.Set("del_scope", "1")
+	form.Set("csort", csort)
+	encoded := form.Encode()
+	body, _, err := f.doWithRetry(func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodPost, mobileCommentAPIURL, strings.NewReader(encoded))
+		if err != nil {
+			return nil, err
 		}
+		setBrowserHeaders(req, mobileUA, "text/html, */*; q=0.01")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		req.Header.Set("Referer", strings.TrimRight(mobileBaseURL, "/")+"/board/"+url.PathEscape(id)+"/"+url.PathEscape(no))
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		f.applyCookie(req)
+		return req, nil
+	}, func(status int, body []byte) error {
+		if looksLikeChallenge(body) || status == http.StatusForbidden {
+			return errChallenge
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("모바일 댓글 API 요청 실패 (HTTP %d)", status)
+		}
+		if bytes.Contains(body, []byte("정상적인 접근")) {
+			return fmt.Errorf("%w: 정상적인 접근이 아닙니다", errToken)
+		}
+		if !bytes.Contains(body, []byte("all-comment-lst")) && !bytes.Contains(body, []byte("reple_totalCnt")) {
+			return errors.New("모바일 댓글 응답 형식이 올바르지 않습니다")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (f *httpFetcher) fetchAllMobileComments(p *postPage, sortOrder string, now time.Time, pat *codePattern) (comments []Comment, totalCnt int, adCount int, pages int, fetchNote string, err error) {
+	seen := map[string]bool{}
+	maxPage := 1
+	stoppedEarly := false
+	csort := mobileSortValue(sortOrder)
+	for page := 1; page <= maxCommentPage; page++ {
+		body, ferr := f.fetchMobileCommentPage(p.ID, p.No, page, csort)
+		if ferr != nil {
+			return nil, 0, 0, pages, "", friendlyCommentFetchError(page, ferr)
+		}
+		pages++
+		parsed, perr := parseMobileCommentsHTML(body, now, pat)
+		if perr != nil {
+			return nil, 0, 0, pages, "", perr
+		}
+		if parsed.TotalCnt > 0 {
+			totalCnt = parsed.TotalCnt
+		}
+		adCount += parsed.AdCount
+		added := 0
+		for _, cm := range parsed.Comments {
+			if seen[cm.No] {
+				continue
+			}
+			seen[cm.No] = true
+			comments = append(comments, cm)
+			added++
+		}
+		if parsed.MaxPage > maxPage {
+			maxPage = parsed.MaxPage
+		}
+		if page >= maxPage {
+			break
+		}
+		if added == 0 {
+			stoppedEarly = true
+			break
+		}
+		politeSleep(commentPageDelay)
 	}
 	fetchNote = fetchDiagnostics(totalCnt, len(comments), adCount, pages, stoppedEarly)
 	return comments, totalCnt, adCount, pages, fetchNote, nil

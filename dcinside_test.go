@@ -17,11 +17,11 @@ import (
 
 func disableFetchDelays(t *testing.T) {
 	t.Helper()
-	oldURL, oldPage, oldRetry := commentAPIURL, commentPageDelay, retryBaseDelay
+	oldURL, oldMobile, oldMobileBase, oldPage, oldRetry := commentAPIURL, mobileCommentAPIURL, mobileBaseURL, commentPageDelay, retryBaseDelay
 	commentPageDelay = 0
 	retryBaseDelay = 0
 	t.Cleanup(func() {
-		commentAPIURL, commentPageDelay, retryBaseDelay = oldURL, oldPage, oldRetry
+		commentAPIURL, mobileCommentAPIURL, mobileBaseURL, commentPageDelay, retryBaseDelay = oldURL, oldMobile, oldMobileBase, oldPage, oldRetry
 	})
 }
 
@@ -127,10 +127,15 @@ func TestFetchAllCommentsFriendlyErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/mobile" {
+					http.Error(w, "mobile unavailable", http.StatusServiceUnavailable)
+					return
+				}
 				fmt.Fprint(w, tc.body)
 			}))
 			defer srv.Close()
 			commentAPIURL = srv.URL + "/comment"
+			mobileCommentAPIURL = srv.URL + "/mobile"
 			f := newHTTPFetcher()
 			p := &postPage{FinalURL: srv.URL, ID: "eft", No: "1"}
 			pat, _ := newCodePattern("")

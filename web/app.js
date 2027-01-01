@@ -1253,6 +1253,8 @@
       const b = $(id);
       if (b) b.disabled = busy || !hasSnapshot;
     });
+    const htmlBtn = $('btnCollectHTML');
+    if (htmlBtn) htmlBtn.disabled = busy;
   }
 
   function showProgress(job) {
@@ -1410,8 +1412,42 @@
           sort: $('sortSelect').value,
           code_regex: $('regexInput').value.trim(),
           no_export: !$('exportCheck').checked,
+          cookie: $('cookieInput').value.trim(),
         },
       });
+      $('cookieInput').value = '';
+      state.jobId = res.job.id;
+      renderProgress(res.job);
+      startPolling();
+    } catch (e) {
+      setBusy(false);
+      $('progressBox').classList.add('hidden');
+      showCollectError(e.message);
+    }
+  }
+
+  async function onCollectHTMLClick() {
+    if (state.polling) return;
+    const input = $('htmlFileInput');
+    const file = input && input.files && input.files[0];
+    if (!file) {
+      showCollectError('저장한 HTML 파일을 선택하세요.');
+      if (input) input.focus();
+      return;
+    }
+    const urls = splitUrls($('urlInput').value);
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    fd.append('url', urls[0] || '');
+    fd.append('sort', $('sortSelect').value);
+    fd.append('code_regex', $('regexInput').value.trim());
+    fd.append('no_export', $('exportCheck').checked ? '0' : '1');
+    fd.append('cookie', $('cookieInput').value.trim());
+    $('collectError').classList.add('hidden');
+    showProgress({ stage: 0, total: 4, running: true, message: `저장한 HTML(${file.name})을 분석하는 중...`, logs: [] });
+    try {
+      const res = await api('/api/collect/html', { method: 'POST', form: fd });
+      $('cookieInput').value = '';
       state.jobId = res.job.id;
       renderProgress(res.job);
       startPolling();
@@ -2235,6 +2271,7 @@
 
     $('btnPrivacy').addEventListener('click', () => setPrivacy(!document.body.classList.contains('privacy-mode')));
     $('btnNotify').addEventListener('click', onToggleNotify);
+    $('btnCollectHTML').addEventListener('click', onCollectHTMLClick);
     $('presetSelect').addEventListener('change', applyPreset);
     $('btnPresetSave').addEventListener('click', saveCurrentPreset);
     $('btnPresetDelete').addEventListener('click', deleteCurrentPreset);

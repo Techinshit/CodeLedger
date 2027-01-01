@@ -63,7 +63,7 @@
           </button>
         </div>
         <details class="advanced" id="advDetails">
-          <summary>고급 옵션 — 댓글 정렬, 코드 정규식, 엑셀 자동 저장, 옵션 프리셋</summary>
+          <summary>고급 옵션 — 댓글 정렬, 코드 정규식, 엑셀 자동 저장, 옵션 프리셋, 쿠키·저장 HTML</summary>
           <div class="preset-row">
             <label class="adv-field preset-field">옵션 프리셋
               <select id="presetSelect" class="input">
@@ -89,6 +89,18 @@
               <span>수집 후 엑셀 파일 자동 저장</span>
             </label>
           </div>
+          <div class="adv-grid">
+            <label class="adv-field adv-wide">세션 쿠키 (선택 — Cloudflare 차단 시 브라우저 쿠키 재사용)
+              <input id="cookieInput" class="input mono" type="password" placeholder="name=value; name2=value2 (저장되지 않음)" spellcheck="false" autocomplete="off">
+            </label>
+          </div>
+          <div class="preset-row saved-html-row">
+            <label class="adv-field">브라우저에 저장한 게시글 HTML / 댓글 응답
+              <input id="htmlFileInput" class="input" type="file" accept=".html,.htm,.json,text/html,application/json">
+            </label>
+            <button type="button" class="btn ghost small" id="btnCollectHTML">저장한 HTML로 수집</button>
+          </div>
+          <p class="field-hint">저장한 파일에 게시글 주소가 없으면(댓글 응답만 저장한 경우) 위 게시글 주소 칸에 게시글 URL을 함께 입력하세요. 쿠키는 현재 요청에만 사용하고 디스크에 저장하지 않습니다.</p>
         </details>
       </form>
 

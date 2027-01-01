@@ -18,7 +18,7 @@ import (
 // Version metadata. Release builds override appVersion/appCommit/appBuildDate
 // with -ldflags "-X main.appVersion=... -X main.appCommit=... -X main.appBuildDate=...".
 var (
-	appVersion   = "1.6.1"
+	appVersion   = "1.7.0"
 	appCommit    = "dev"
 	appBuildDate = "unknown"
 )
@@ -214,6 +214,8 @@ func printUsage() {
   ./codeledger gui
   ./codeledger collect "https://gall.dcinside.com/mgallery/board/view/?id=eft&no=2912795"
   ./codeledger collect "URL1" "URL2"
+  ./codeledger collect <URL> --cookie "name=value; ..."   (또는 --cookie-file cookies.txt / CODELEDGER_COOKIE)
+  ./codeledger collect --html 저장한_페이지.html --url <게시글 URL>
   ./codeledger backup list
   ./codeledger import --preview 예전_전체기록.xlsx
   ./codeledger import --undo
@@ -232,9 +234,10 @@ func printUsage() {
 // ---------------------------------------------------------------------------
 
 type collectOpts struct {
-	noExport  bool
-	codeRegex string
-	sortOrder string
+	noExport     bool
+	codeRegex    string
+	sortOrder    string
+	CookieHeader string
 }
 
 // collectHooks receives progress notifications. Both callbacks are optional;
@@ -291,6 +294,13 @@ func validateSortOrder(s string) (string, error) {
 	return s, nil
 }
 
+func validateCollectOpts(opts collectOpts) (*codePattern, error) {
+	if _, err := validateSortOrder(opts.sortOrder); err != nil {
+		return nil, err
+	}
+	return newCodePattern(opts.codeRegex)
+}
+
 // executeCollect performs the whole collect → ledger update → analysis →
 // Excel export pipeline. It is shared by the CLI (collect) and the GUI.
 func executeCollect(base, rawURL string, opts collectOpts, hooks *collectHooks) (*collectResult, error) {
@@ -298,18 +308,12 @@ func executeCollect(base, rawURL string, opts collectOpts, hooks *collectHooks) 
 	if rawURL == "" {
 		return nil, errors.New("게시글 URL을 입력하세요. 예: codeledger collect \"https://gall.dcinside.com/mgallery/board/view/?id=eft&no=2912795\"")
 	}
-	sortOrder, err := validateSortOrder(opts.sortOrder)
+	pat, err := validateCollectOpts(opts)
 	if err != nil {
 		return nil, err
 	}
-	pat, err := newCodePattern(opts.codeRegex)
-	if err != nil {
-		return nil, err
-	}
-	dirs := newAppDirs(base)
-
 	hooks.step(1, 4, "게시글 페이지를 확인하는 중...")
-	f := newHTTPFetcher()
+	f := newHTTPFetcherWithCookie(opts.CookieHeader)
 	p, err := f.getPostPage(rawURL)
 	if err != nil {
 		return nil, err
@@ -318,7 +322,7 @@ func executeCollect(base, rawURL string, opts collectOpts, hooks *collectHooks) 
 
 	hooks.step(2, 4, "댓글·대댓글을 수집하는 중...")
 	now := time.Now()
-	comments, totalCnt, adCount, fetchedPages, fetchNote, err := f.fetchAllComments(p, sortOrder, now, pat)
+	comments, totalCnt, adCount, fetchedPages, fetchNote, err := f.fetchAllComments(p, opts.sortOrder, now, pat)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +330,73 @@ func executeCollect(base, rawURL string, opts collectOpts, hooks *collectHooks) 
 	if fetchNote != "" {
 		hooks.detail(2, "수집 진단: %s", fetchNote)
 	}
+	return finalizeCollect(base, p, comments, totalCnt, adCount, fetchedPages, fetchNote, now, opts, hooks, true)
+}
 
+// executeCollectSavedHTML reads a browser-saved gallery page (or saved mobile
+// comment HTML/JSON) and runs the same ledger/analysis/export pipeline.
+func executeCollectSavedHTML(base, htmlPath, fallbackURL string, opts collectOpts, hooks *collectHooks) (*collectResult, error) {
+	return executeCollectSavedHTMLLoader(base, func() ([]byte, error) {
+		path := strings.TrimSpace(htmlPath)
+		if path == "" {
+			return nil, errors.New("저장한 HTML 파일 경로를 입력하세요")
+		}
+		if fi, err := os.Stat(path); err == nil && fi.Size() > maxSavedHTMLBytes {
+			return nil, fmt.Errorf("저장한 HTML 파일이 너무 큽니다 (최대 %dMB)", maxSavedHTMLBytes>>20)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("저장한 HTML 파일을 읽지 못했습니다: %w", err)
+		}
+		return b, nil
+	}, filepath.Base(strings.TrimSpace(htmlPath)), fallbackURL, opts, hooks)
+}
+
+// executeCollectSavedHTMLData is executeCollectSavedHTML for bytes already
+// uploaded through the GUI.
+func executeCollectSavedHTMLData(base string, data []byte, filename, fallbackURL string, opts collectOpts, hooks *collectHooks) (*collectResult, error) {
+	return executeCollectSavedHTMLLoader(base, func() ([]byte, error) {
+		if len(data) == 0 {
+			return nil, errors.New("저장한 HTML 파일이 비어 있습니다")
+		}
+		return data, nil
+	}, filename, fallbackURL, opts, hooks)
+}
+
+func executeCollectSavedHTMLLoader(base string, load func() ([]byte, error), filename, fallbackURL string, opts collectOpts, hooks *collectHooks) (*collectResult, error) {
+	pat, err := validateCollectOpts(opts)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(filename) == "" {
+		filename = "saved.html"
+	}
+	hooks.step(1, 4, "저장한 HTML 파일을 읽는 중...")
+	data, err := load()
+	if err != nil {
+		return nil, err
+	}
+	hooks.detail(1, "%s (%d KB)", filename, (len(data)+1023)/1024)
+
+	hooks.step(2, 4, "저장한 HTML에서 게시글·댓글을 파싱하는 중...")
+	now := time.Now()
+	p, comments, totalCnt, adCount, fetchedPages, fetchNote, err := parseSavedPostHTML(data, fallbackURL, now, pat)
+	if err != nil {
+		return nil, err
+	}
+	hooks.detail(2, "%s (%s / %s) — 댓글 %d건 파싱 (광고 제외 %d건, %d페이지)", p.Title, p.ID, p.No, len(comments), adCount, fetchedPages)
+	if fetchNote != "" {
+		hooks.detail(2, "파싱 메모: %s", fetchNote)
+	}
+	// A saved HTML file may contain only some comment pages, so comparing it
+	// with the previous full snapshot could wrongly trigger wipe detection.
+	return finalizeCollect(base, p, comments, totalCnt, adCount, fetchedPages, fetchNote, now, opts, hooks, false)
+}
+
+// finalizeCollect updates the ledger and snapshot, analyzes the new snapshot
+// and writes the Excel workbooks. It owns stages 3 and 4.
+func finalizeCollect(base string, p *postPage, comments []Comment, totalCnt, adCount, fetchedPages int, fetchNote string, now time.Time, opts collectOpts, hooks *collectHooks, checkWipe bool) (*collectResult, error) {
+	dirs := newAppDirs(base)
 	snap := &Snapshot{
 		Post: PostInfo{
 			GalleryID:    p.ID,
@@ -348,15 +418,20 @@ func executeCollect(base, rawURL string, opts collectOpts, hooks *collectHooks) 
 	// Previous snapshot (if any) is needed to notice that the post's comments
 	// were wiped since the last collection. A missing or unreadable previous
 	// snapshot is not an error: it only disables wipe detection this run.
-	prevSnap, _ := loadSnapshot(dirs.snapshotPath())
+	var prevSnap *Snapshot
+	if checkWipe {
+		prevSnap, _ = loadSnapshot(dirs.snapshotPath())
+	}
 	ledger, err := loadLedger(dirs.ledgerPath())
 	if err != nil {
 		return nil, err
 	}
 	added, refreshed := updateLedgerFromSnapshot(ledger, snap, now)
 	var wipeRes *WipeResult
-	if info := detectWipe(prevSnap, snap); info != nil {
-		wipeRes = applyWipeSanctions(ledger, info, now)
+	if checkWipe {
+		if info := detectWipe(prevSnap, snap); info != nil {
+			wipeRes = applyWipeSanctions(ledger, info, now)
+		}
 	}
 	if err := saveLedger(dirs.ledgerPath(), ledger); err != nil {
 		return nil, err
@@ -448,8 +523,8 @@ func executeCollectQueue(base string, urls []string, opts collectOpts, hooks *co
 	total := len(urls)
 	items := make([]collectQueueItem, 0, total)
 	for i, rawURL := range urls {
-		if i > 0 && collectQueueDelay > 0 {
-			time.Sleep(collectQueueDelay)
+		if i > 0 {
+			politeSleep(collectQueueDelay)
 		}
 		hooks.itemStart(i+1, total, rawURL)
 		prefix := ""
@@ -478,11 +553,17 @@ func executeCollectQueue(base string, urls []string, opts collectOpts, hooks *co
 func cmdCollect(base string, args []string) error {
 	opts := collectOpts{sortOrder: "D"}
 	var rawInputs []string
+	var htmlPath, fallbackURL, cookieValue, cookieFile string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Println("사용법: codeledger collect <게시글 URL> [URL ...] [--no-export] [--code-regex <정규식>] [--sort D|N|R]")
+			fmt.Println("사용법: codeledger collect <게시글 URL> [URL ...] [--no-export] [--code-regex <정규식>] [--sort D|N|R] [--cookie <값> | --cookie-file <파일>]")
+			fmt.Println("       codeledger collect --html <저장한 HTML/JSON> [--url <게시글 URL>] [옵션]")
+			fmt.Println("  --html <파일>         브라우저에서 저장한 게시글 HTML/댓글 응답 HTML/JSON으로 수집")
+			fmt.Println("  --url <URL>           저장한 파일에 게시글 주소가 없을 때(댓글 조각 등) 게시글 URL 지정")
+			fmt.Println("  --cookie <값>         브라우저 세션 쿠키 (예: \"name=value; ...\") — DCInside 호스트에만 전송")
+			fmt.Println("  --cookie-file <파일>  Cookie 헤더 또는 Netscape cookies.txt 파일에서 쿠키 읽기")
 			return nil
 		case a == "--no-export":
 			opts.noExport = true
@@ -498,11 +579,63 @@ func cmdCollect(base string, args []string) error {
 				return errors.New("--sort 값이 필요합니다 (D, N, R)")
 			}
 			opts.sortOrder = strings.ToUpper(strings.TrimSpace(v))
+		case a == "--html" || strings.HasPrefix(a, "--html="):
+			v, ok := flagValue(a, "--html", args, &i)
+			if !ok {
+				return errors.New("--html 값이 필요합니다")
+			}
+			htmlPath = v
+		case a == "--url" || strings.HasPrefix(a, "--url="):
+			v, ok := flagValue(a, "--url", args, &i)
+			if !ok {
+				return errors.New("--url 값이 필요합니다")
+			}
+			fallbackURL = v
+		case a == "--cookie" || strings.HasPrefix(a, "--cookie="):
+			v, ok := flagValue(a, "--cookie", args, &i)
+			if !ok {
+				return errors.New("--cookie 값이 필요합니다")
+			}
+			cookieValue = v
+		case a == "--cookie-file" || strings.HasPrefix(a, "--cookie-file="):
+			v, ok := flagValue(a, "--cookie-file", args, &i)
+			if !ok {
+				return errors.New("--cookie-file 값이 필요합니다")
+			}
+			cookieFile = v
 		case strings.HasPrefix(a, "-") && a != "-":
 			return fmt.Errorf("알 수 없는 옵션입니다: %s (도움말: codeledger help)", a)
 		default:
 			rawInputs = append(rawInputs, a)
 		}
+	}
+	cookieHeader, err := resolveCollectCookie(cookieValue, cookieFile)
+	if err != nil {
+		return err
+	}
+	opts.CookieHeader = cookieHeader
+	if _, err := validateCollectOpts(opts); err != nil {
+		return err
+	}
+	hooks := &collectHooks{
+		Step:   func(stage, total int, title string) { fmt.Printf("[%d/%d] %s\n", stage, total, title) },
+		Detail: func(stage int, line string) { fmt.Printf("      %s\n", line) },
+	}
+	dirs := newAppDirs(base)
+
+	if htmlPath != "" {
+		if len(rawInputs) > 0 {
+			return errors.New("--html 사용 시 게시글 URL 인자 대신 --url 옵션을 사용하세요")
+		}
+		res, err := executeCollectSavedHTML(base, htmlPath, fallbackURL, opts, hooks)
+		if err != nil {
+			return err
+		}
+		printCollectReport(res, dirs)
+		return nil
+	}
+	if fallbackURL != "" {
+		return errors.New("--url 옵션은 --html과 함께 사용해야 합니다")
 	}
 	urls := splitCollectURLs(rawInputs...)
 	if len(urls) == 0 {
@@ -511,16 +644,7 @@ func cmdCollect(base string, args []string) error {
 	if len(urls) > maxCollectURLs {
 		return fmt.Errorf("한 번에 최대 %d개 URL까지만 수집할 수 있습니다 (입력 %d개)", maxCollectURLs, len(urls))
 	}
-	if _, err := validateSortOrder(opts.sortOrder); err != nil {
-		return err
-	}
-
-	hooks := &collectHooks{
-		Step:   func(stage, total int, title string) { fmt.Printf("[%d/%d] %s\n", stage, total, title) },
-		Detail: func(stage int, line string) { fmt.Printf("      %s\n", line) },
-	}
 	items := executeCollectQueue(base, urls, opts, hooks)
-	dirs := newAppDirs(base)
 	failures := 0
 	for i, it := range items {
 		if len(items) > 1 {

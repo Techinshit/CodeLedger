@@ -444,6 +444,7 @@ func TestGUISanctionBulkDeleteAndCollectValidation(t *testing.T) {
 		{},
 		{"urls": []string{"https://a/1"}, "code_regex": "("},
 		{"urls": []string{"https://a/1"}, "sort": "X"},
+		{"urls": []string{"https://a/1"}, "cookie": strings.Repeat("x", maxCookieInputSize+1)},
 	}
 	for _, payload := range badBodies {
 		status, _ = doReq(t, newJSONRequest(t, http.MethodPost, ts.URL+"/api/collect", payload, true))
